@@ -31,5 +31,10 @@ A user has one reference per activity: a mention wins over watching, watching ov
 a relation. So that the relation is not lost, the reference of a related user keeps
 the role whatever its type, in `t.reference_data->>'role'`.
 
+A user that someone else adds as a watcher is mentioned in the `watch` activity, as
+an assignee is in `assignee.add`, so it reaches their inbox. Watching an entity
+yourself, and the automatic watching of assignees, commenters and version authors,
+notify nobody.
+
 `send_mail(..., raise_on_error=True)` raises when sending fails, for callers that
 retry.
