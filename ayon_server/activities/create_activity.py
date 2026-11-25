@@ -415,6 +415,8 @@ async def create_activity(
                                 for name, role in roles.items()
                                 if name in recipients
                             },
+                            origin=origin,
+                            parents=data.get("parents") or [],
                         ),
                         user_name=user_name,
                     )

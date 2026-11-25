@@ -67,6 +67,10 @@ class ActivityNotification:
     """User name -> how the user is related to the entity: `assignee`, or
     `author` of the version. Users who are not related to it are left out.
     The reference of the user stores it as `data.role`, whatever its type."""
+    origin: Mapping[str, object] | None = None
+    """The entity of the activity, as the activity stores it in `data.origin`."""
+    parents: list[Mapping[str, object]] = field(default_factory=list)
+    """Its folder (and product of a version), as stored in `data.parents`."""
 
 
 @dataclass(frozen=True)
@@ -151,6 +155,10 @@ async def dispatch_inbox_messages(
             "activityType": notification.activity_type,
             "isImportant": message.important,
         }
+        # where it happened, so a client can say it without loading the activity
+        if notification.origin:
+            summary["origin"] = notification.origin
+            summary["parents"] = notification.parents
         if message.desktop is not None:
             summary["desktopEnabled"] = message.desktop
         await EventStream.dispatch(

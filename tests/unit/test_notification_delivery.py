@@ -139,3 +139,25 @@ def test_the_two_parts_of_the_inbox_leave_no_row_out():
         assert asyncio.run(get_inbox_importance("alice", important=False)) == (
             f"(({condition}) IS NOT TRUE)"
         )
+
+
+def test_the_event_says_where_it_happened():
+    origin = {"type": "task", "id": "t" * 32, "name": "compositing"}
+    parents = [{"type": "folder", "id": "f" * 32, "name": "sh010", "label": None}]
+    notification = ActivityNotification(
+        project_name="demo",
+        activity_id="a" * 32,
+        activity_type="comment",
+        body="Hello",
+        author="dave",
+        references={"alice": "mention"},
+        origin=origin,
+        parents=parents,
+    )
+    dispatch = AsyncMock()
+    with patch("ayon_server.events.eventstream.EventStream.dispatch", dispatch):
+        asyncio.run(dispatch_inbox_messages(notification, user_name="dave"))
+
+    summary = dispatch.mock_calls[0].kwargs["summary"]
+    assert summary["origin"] == origin
+    assert summary["parents"] == parents

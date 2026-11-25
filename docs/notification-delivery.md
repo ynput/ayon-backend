@@ -31,6 +31,10 @@ A user has one reference per activity: a mention wins over watching, watching ov
 a relation. So that the relation is not lost, the reference of a related user keeps
 the role whatever its type, in `t.reference_data->>'role'`.
 
+The summary of the `inbox.message` event also carries `origin` and `parents`, the
+entity of the activity and its folder (and product, for a version) as the activity
+stores them, so a client can say in a system notification where it happened.
+
 A user that someone else adds as a watcher is mentioned in the `watch` activity, as
 an assignee is in `assignee.add`, so it reaches their inbox. Watching an entity
 yourself, and the automatic watching of assignees, commenters and version authors,
