@@ -19,10 +19,64 @@ from ayon_server.types import SimpleValue, camelize
 from ayon_server.utils import maybe_run_async
 
 
+class EnumData:
+    """Enum values and per-item metadata, as sent in the settings schema.
+
+    Labels, icons and colors are maps keyed by value, shared by
+    `enum` (single-select) and `items.enum` (multiselect).
+    """
+
+    def __init__(self) -> None:
+        self.values: list[SimpleValue] = []
+        self.labels: dict[SimpleValue, str] = {}
+        self.icons: dict[SimpleValue, Any] = {}
+        self.colors: dict[SimpleValue, str] = {}
+
+    def add(self, item: Any) -> None:
+        if isinstance(item, str):
+            self.values.append(item)
+            return
+
+        if isinstance(item, EnumItem):
+            item_data = {
+                "value": item.value,
+                "label": item.label,
+                "icon": item.icon,
+                "color": item.color,
+            }
+        elif isinstance(item, dict):
+            if "value" not in item or "label" not in item:
+                logger.warning(f"Invalid enumerator item: {item}")
+                return
+            item_data = item
+        else:
+            return
+
+        value = item_data["value"]
+        self.values.append(value)
+        self.labels[value] = item_data["label"]
+        if icon := item_data.get("icon"):
+            if isinstance(icon, BaseModel):
+                icon = icon.model_dump(exclude_none=True, by_alias=True)
+            self.icons[value] = icon
+        if color := item_data.get("color"):
+            self.colors[value] = color
+
+    def apply_to(self, prop: dict[str, Any]) -> None:
+        # enum metadata is our own, shared by items.enum and enum,
+        # so we put it to the schema top level
+        if self.labels:
+            prop["enumLabels"] = self.labels
+        if self.icons:
+            prop["enumIcons"] = self.icons
+        if self.colors:
+            prop["enumColors"] = self.colors
+
+
 async def process_functional_enum(
     enum_resolver: Callable[..., Any],
     context: dict[str, Any] | None = None,
-) -> tuple[list[SimpleValue], dict[SimpleValue, str]]:
+) -> EnumData:
     if context is None:
         context = {}
 
@@ -45,23 +99,12 @@ async def process_functional_enum(
 
     enum = await maybe_run_async(enum_resolver, **ctx_data)
 
-    enum_values: list[SimpleValue] = []
-    enum_labels: dict[SimpleValue, str] = {}
+    enum_data = EnumData()
     if not isinstance(enum, list):
-        return enum_values, enum_labels
+        return enum_data
     for item in enum:
-        if isinstance(item, str):
-            enum_values.append(item)
-        elif isinstance(item, EnumItem):
-            enum_values.append(item.value)
-            enum_labels[item.value] = item.label
-        elif isinstance(item, dict):
-            if "value" not in item or "label" not in item:
-                logger.warning(f"Invalid enumerator item: {item}")
-                continue
-            enum_values.append(item["value"])
-            enum_labels[item["value"]] = item["label"]
-    return enum_values, enum_labels
+        enum_data.add(item)
+    return enum_data
 
 
 async def postprocess_settings_schema(  # noqa
@@ -105,24 +148,13 @@ async def postprocess_settings_schema(  # noqa
 
         if field := model.model_fields.get(name):
             field_extra = get_field_extra(field)
-            enum_values: list[SimpleValue] = []
-            enum_labels: dict[SimpleValue, str] = {}
+            enum_data = EnumData()
             is_enum = False
             if enum := field_extra.get("enum"):
                 is_enum = True
 
                 for item in enum:
-                    if isinstance(item, EnumItem):
-                        enum_values.append(item.value)
-                        enum_labels[item.value] = item.label
-                    elif isinstance(item, str):
-                        enum_values.append(item)
-                    elif isinstance(item, dict):
-                        if "value" not in item or "label" not in item:
-                            logger.warning(f"Invalid enumerator item: {item}")
-                            continue
-                        enum_values.append(item["value"])
-                        enum_labels[item["value"]] = item["label"]
+                    enum_data.add(item)
 
             elif enum_resolver := field_extra.get("enum_resolver"):
                 is_enum = True
@@ -135,7 +167,7 @@ async def postprocess_settings_schema(  # noqa
 
                 else:
                     try:
-                        enum_values, enum_labels = await process_functional_enum(
+                        enum_data = await process_functional_enum(
                             enum_resolver, context
                         )
                     except AyonException as e:
@@ -146,17 +178,14 @@ async def postprocess_settings_schema(  # noqa
                 if "items" in prop:
                     # props.items.enum is for multiselect
                     prop["items"] = {"type": "string"}
-                    prop["items"]["enum"] = enum_values
+                    prop["items"]["enum"] = enum_data.values
                     prop.pop("enum", None)
                     prop["uniqueItems"] = True
                 else:
                     # while props.enum is for single-select
-                    prop["enum"] = enum_values
+                    prop["enum"] = enum_data.values
 
-                # enum labels are our own, shared by items.enum and enum,
-                # so we put it to the schema top level
-                if enum_labels:
-                    prop["enumLabels"] = enum_labels
+                enum_data.apply_to(prop)
 
             scope = field_extra.get("scope")
             if scope is None or (not isinstance(scope, list)):
