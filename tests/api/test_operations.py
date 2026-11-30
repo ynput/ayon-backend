@@ -271,7 +271,7 @@ class TestFolders:
         group_url = f"/api/accessGroups/{group}/_"
 
         def save_group(force_delete: bool) -> None:
-            data = {"project": {"force_delete": force_delete}}
+            data = {"advanced": {"force_delete": force_delete}}
             response = api.put(group_url, json=data)
             assert response.status_code == 204, response.text
 

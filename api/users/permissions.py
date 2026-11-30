@@ -2,6 +2,7 @@ from typing import Annotated, Literal
 
 from ayon_server.access.permissions import (
     Permissions,
+    ProjectAdvancedPermissions,
     ProjectManagementPermissions,
     StudioManagementPermissions,
 )
@@ -15,9 +16,8 @@ from .router import router
 
 manager_permissions = Permissions(
     studio=StudioManagementPermissions(create_projects=True, list_all_users=True),
-    project=ProjectManagementPermissions(
-        anatomy=2, access=2, settings=2, force_delete=True
-    ),
+    project=ProjectManagementPermissions(anatomy=2, access=2, settings=2),
+    advanced=ProjectAdvancedPermissions(force_delete=True),
     # we use defaults for folder access and so on
 )
 
