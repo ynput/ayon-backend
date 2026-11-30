@@ -33,11 +33,15 @@ class ServerAddonDefinition:
     title: str | None = None
     app_host_name: str | None = None
 
-    def __init__(self, library: "AddonLibrary", addon_dir: str):
+    def __init__(self, library: "AddonLibrary", addon_dir: str, scan: bool = True):
+        """Load all versions from the addon directory (none if not scan)"""
         self.library = library
         self.addon_dir = addon_dir
         self.restart_requested = False
         self._versions: dict[str, BaseServerAddon] | None = None
+        if not scan:
+            self._versions = {}
+            return
 
         if not self.versions:
             logger.warning(f"Addon {self.name} has no versions")
@@ -103,6 +107,7 @@ class ServerAddonDefinition:
             self._versions = {}
             for version_name in sorted_versions(os.listdir(self.addon_dir)):
                 version_dir = os.path.join(self.addon_dir, version_name)
+                self.library.known_dirs.add(version_dir)
                 try:
                     self._init_version_dir(version_dir)
                 except AssertionError as e:
@@ -125,19 +130,15 @@ class ServerAddonDefinition:
                 return self.init_addon(version_dir)
         return None
 
-    def load_version(self, version_dir: str) -> BaseServerAddon:
+    def load_version(self, version_dir: str) -> BaseServerAddon | None:
         """Load a version added to the addon directory after startup.
 
-        Idempotent: returns the version if it is already loaded.
-        Legacy addons are not supported. Raises when it cannot be loaded.
+        None if the directory is not an addon. Legacy addons are not
+        supported. Raises when it cannot be loaded.
         """
-        for loaded in self.versions.values():
-            if os.path.realpath(loaded.addon_dir) == os.path.realpath(version_dir):
-                return loaded
-
         addon = self._init_version_dir(version_dir, allow_legacy=False)
         if addon is None:
-            raise ValueError(f"{version_dir} is not an addon")
+            return None
 
         versions = self.versions
         self._versions = {v: versions[v] for v in sorted_versions(versions)}

@@ -17,7 +17,6 @@ from ayon_server.api.system import (
 from ayon_server.background.workers import background_workers
 from ayon_server.config import ayonconfig
 from ayon_server.events import EventStream
-from ayon_server.exceptions import AyonException
 from ayon_server.helpers.cloud import CloudUtils
 from ayon_server.helpers.migrate_addon_settings import migrate_addon_settings
 from ayon_server.initialize import ayon_init
@@ -127,29 +126,55 @@ async def run_addon_hook(addon: BaseServerAddon, hook: str) -> dict[str, str] | 
 
 
 async def load_addon_version(
-    target_app: "FastAPI", addon_name: str, addon_version: str
+    target_app: "FastAPI", addon_name: str, version_name: str
 ) -> None:
-    """Load an addon version installed after startup in this process.
+    """Load one addon version installed after startup in this process.
 
     Same steps as the startup: import, pre_setup, setup, endpoints.
-    Idempotent. On failure the version is unloaded and the error raised;
-    one that requests a restart counts as a failure (cannot be loaded live).
+    On failure the version is unloaded, its routes removed, the reason
+    recorded (replica status) and the error raised. One that requests
+    a restart counts as a failure (cannot be loaded live).
     """
-    if (definition := AddonLibrary.get(addon_name)) and definition.get(addon_version):
-        return
-
-    addon = AddonLibrary.load_version(addon_name, addon_version)
-    for hook in ("pre_setup", "setup"):
-        if (reason := await run_addon_hook(addon, hook)) is None and (
-            addon.restart_requested
-        ):
-            reason = {"error": f"Restart requested during {hook}"}
-        if reason:
-            AddonLibrary.unload_addon(addon_name, addon.version, reason=reason)
-            raise AyonException(f"Unable to load {addon}: {reason['error']}")
-
-    init_addon_version_endpoints(target_app, addon)
+    n_routes = len(target_app.router.routes)
+    try:
+        if (addon := AddonLibrary.load_version(addon_name, version_name)) is None:
+            return
+        version_name = addon.version
+        for hook in ("pre_setup", "setup"):
+            assert not addon.restart_requested, f"Restart requested before {hook}"
+            await maybe_run_async(getattr(addon, hook))
+        assert not addon.restart_requested, "Restart requested during setup"
+        init_addon_version_endpoints(target_app, addon)
+    except Exception as e:
+        del target_app.router.routes[n_routes:]
+        reason = {"error": str(e)}
+        if not isinstance(e, AssertionError):
+            log_traceback(f"Unable to load addon {addon_name} {version_name}")
+            reason["traceback"] = traceback.format_exc()
+        AddonLibrary.unload_addon(addon_name, version_name, reason=reason)
+        raise
     await AddonLibrary.clear_addon_list_cache()
+
+
+_load_lock = asyncio.Lock()
+
+
+async def load_new_addon_versions(target_app: "FastAPI") -> None:
+    """Load the addon versions installed since this process scanned the disk.
+
+    Runs on every addon.hot_load event. The event contents are ignored,
+    so a forged event only causes a rescan of the addons directory.
+    """
+    async with _load_lock:
+        for name, version in AddonLibrary.new_version_dirs():
+            try:
+                await load_addon_version(target_app, name, version)
+            except Exception as e:
+                # e.g. a legacy addon or one requesting a restart
+                logger.warning(f"Unable to load addon {name} {version} live: {e}")
+                await require_server_restart(
+                    None, f"Restart the server to load addon {name} {version}"
+                )
 
 
 def init_addon_static(target_app: "FastAPI") -> None:
@@ -331,24 +356,17 @@ async def _startup(app: "FastAPI") -> None:
         await AddonLibrary.clear_addon_list_cache()
         await clear_server_restart_required()
 
+        async def hot_load_addons(_event: "EventModel") -> None:
+            await load_new_addon_versions(app)
+
+        # Scan after subscribing: catches versions installed during the startup
+        EventStream.subscribe("addon.hot_load", hot_load_addons, all_nodes=True)
+        await load_new_addon_versions(app)
+
         logger.trace(f"{len(app.routes)} routes registered")
         logger.info("Server is now ready to connect")
         app.state.ready = True
         set_ready(True)
-
-        # Subscribed once ready: a version installed before is loaded from disk
-        async def hot_load_addon(event: "EventModel") -> None:
-            name, version = event.summary["name"], event.summary["version"]
-            try:
-                await load_addon_version(app, name, version)
-            except Exception as e:
-                # e.g. a legacy addon or one requesting a restart
-                logger.warning(f"Unable to load addon {name} {version} live: {e}")
-                await require_server_restart(
-                    None, f"Restart the server to load addon {name} {version}"
-                )
-
-        EventStream.subscribe("addon.hot_load", hot_load_addon, all_nodes=True)
 
         if start_event is not None:
             await EventStream.update(
