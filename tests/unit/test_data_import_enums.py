@@ -57,3 +57,17 @@ def test_import_creates_enum_items(monkeypatch):
         )
     )
     assert created == ["custom"]
+
+
+def test_new_value_shared_by_rows_is_created_once(monkeypatch):
+    created = _record_created_items(monkeypatch)
+    items = list(ITEMS)
+
+    async def validate_rows():
+        for _ in range(2):
+            await _validate_enum_value(
+                "Episode", items, "create", enum_name="folderTypes"
+            )
+
+    asyncio.run(validate_rows())
+    assert created == ["Episode"]
