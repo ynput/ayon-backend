@@ -3,7 +3,7 @@ import time
 
 from ayon_server.addons import AddonLibrary
 from ayon_server.events import EventStream
-from ayon_server.helpers.cloud import CloudUtils
+from ayon_server.helpers.cloud import AddonUpdateModel, CloudUtils
 from ayon_server.helpers.download_addon import download_addon
 from ayon_server.helpers.get_downloaded_addons import get_downloaded_addons
 from ayon_server.helpers.migrate_addon_settings import migrate_addon_settings
@@ -19,7 +19,11 @@ CONFIRM_INTERVAL = 5
 
 async def get_production_addons() -> dict[str, str]:
     res = await Postgres.fetchrow(
-        "SELECT data->'addons' AS addons FROM public.bundles WHERE is_production"
+        """
+        SELECT data->'addons' AS addons
+        FROM public.bundles
+        WHERE is_production
+        """
     )
     # A deleted addon is reported as missing, so Ynput Cloud offers its download
     downloaded = set(get_downloaded_addons())
@@ -27,10 +31,10 @@ async def get_production_addons() -> dict[str, str]:
     return {k: v for k, v in addons.items() if v and (k, v) in downloaded}
 
 
-async def download_updates(updates: list[dict[str, str]]) -> None:
+async def download_updates(updates: list[AddonUpdateModel]) -> None:
     downloaded_addons = get_downloaded_addons()
     for update in updates:
-        addon_name, addon_version = update["name"], update["version"]
+        addon_name, addon_version = update.name, update.version
         if (addon_name, addon_version) in downloaded_addons:
             continue
         try:
@@ -38,7 +42,7 @@ async def download_updates(updates: list[dict[str, str]]) -> None:
             await download_addon(
                 addon_name=addon_name,
                 addon_version=addon_version,
-                url=update["url"],
+                url=update.url,
                 no_queue=True,
             )
         except Exception as e:
@@ -66,7 +70,7 @@ async def wait_for_replicas(candidates: set[tuple[str, str]]) -> set[tuple[str, 
         await asyncio.sleep(CONFIRM_INTERVAL)
 
 
-async def promote(confirmed: set[tuple[str, str]]) -> None:
+async def update_production_bundle(confirmed: set[tuple[str, str]]) -> None:
     library = AddonLibrary.getinstance()
     downloaded = set(get_downloaded_addons())
     async with Postgres.transaction():
@@ -178,6 +182,6 @@ class AutoUpdate(StudioMaintenanceTask):
 
         await download_updates(updates)
         # Only versions loaded by every replica go to production
-        candidates = {(u["name"], u["version"]) for u in updates}
+        candidates = {(u.name, u.version) for u in updates}
         if confirmed := await wait_for_replicas(candidates):
-            await promote(confirmed)
+            await update_production_bundle(confirmed)

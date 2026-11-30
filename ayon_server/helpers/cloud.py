@@ -23,6 +23,12 @@ class YnputCloudSubscriptionModel(OPModel):
     trial_end: Annotated[str | None, Field(description="End date of the trial")] = None
 
 
+class AddonUpdateModel(OPModel):
+    name: Annotated[str, Field(description="Name of the addon")]
+    version: Annotated[str, Field(description="Version of the addon")]
+    url: Annotated[str, Field(description="URL to download the addon")]
+
+
 class YnputCloudInfoModel(OPModel):
     instance_id: Annotated[
         str,
@@ -318,7 +324,7 @@ class CloudUtils:
         cls,
         addons: dict[str, str],
         blacklist: list[str] | None = None,
-    ) -> list[dict[str, str]]:
+    ) -> list[AddonUpdateModel]:
         """Ask Ynput Cloud which server addons to install or update.
 
         `addons` are the production bundle addons (name -> version).
@@ -332,10 +338,19 @@ class CloudUtils:
                 json={"addons": addons, "blacklist": blacklist or []},
             )
         if res.status_code >= 400:
-            raise AyonException(
-                f"Unable to get addon updates [ERR {res.status_code}]: {res.text}"
-            )
-        return res.json().get("addons", [])
+            logger.debug("Unable to fetch addon updates from Ynput Cloud")
+            return []
+
+        addon_data = res.json().get("addons", [])
+        result = []
+        for addon in addon_data:
+            try:
+                result.append(AddonUpdateModel(**addon))
+            except Exception as e:
+                logger.warning(
+                    f"Invalid addon update data from Ynput Cloud: {addon}. Error: {e}"
+                )
+        return result
 
     @classmethod
     def is_official_download_link(cls, url: str) -> bool:
