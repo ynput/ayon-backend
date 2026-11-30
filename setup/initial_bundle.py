@@ -74,7 +74,7 @@ async def create_initial_bundle(bundle_data: dict[str, Any]):
             )
 
             try:
-                zip_info = await install_addon_from_url(event_id, addon_url)
+                zip_info, _ = await install_addon_from_url(event_id, addon_url)
             except Exception as e:
                 logger.error(f"Failed to install required addon {log_name}: {e}")
                 continue

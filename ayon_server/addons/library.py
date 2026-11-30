@@ -4,7 +4,7 @@ from collections.abc import ItemsView
 from typing import Any
 
 from ayon_server.addons.addon import BaseServerAddon
-from ayon_server.addons.definition import ServerAddonDefinition
+from ayon_server.addons.definition import ServerAddonDefinition, sorted_versions
 from ayon_server.config import ayonconfig, get_addons_dir
 from ayon_server.deprecations import get_deprecations, split_addon_path
 from ayon_server.exceptions import NotFoundException
@@ -47,6 +47,8 @@ class AddonLibrary:
         self.broken_addons: dict[tuple[str, str], dict[str, str]] = {}
         self._active_versions: tuple[float, ActiveVersions] | None = None
         self.restart_requested = False
+        # Version directories this process tried to load (they are not retried)
+        self.known_dirs: set[str] = set()
         addons_dir = self.get_addons_dir()
         if addons_dir is None:
             logger.error(f"Addons directory does not exist: {addons_dir}")
@@ -74,6 +76,50 @@ class AddonLibrary:
                 self.restart_requested = True
 
         self.log_deprecations()
+
+    @classmethod
+    def new_version_dirs(cls) -> list[tuple[str, str]]:
+        """(addon name, version directory name) added since they were scanned"""
+        instance = cls.getinstance()
+        if (addons_dir := instance.get_addons_dir()) is None:
+            return []
+        result = []
+        for addon_name in sorted(os.listdir(addons_dir)):
+            addon_dir = os.path.join(addons_dir, addon_name)
+            if addon_name.startswith(".") or not os.path.isdir(addon_dir):
+                continue
+            for version_name in sorted_versions(os.listdir(addon_dir)):
+                version_dir = os.path.join(addon_dir, version_name)
+                if version_dir not in instance.known_dirs and os.path.isdir(
+                    version_dir
+                ):
+                    result.append((addon_name, version_name))
+        return result
+
+    @classmethod
+    def load_version(cls, addon_name: str, version_name: str) -> BaseServerAddon | None:
+        """Load an addon version installed after startup.
+
+        A new addon gets its definition, otherwise the version is added
+        to the existing one. None if the directory is not an addon (yet).
+        Raises on failure; a failed directory is not tried again.
+        """
+        instance = cls.getinstance()
+        if (addons_dir := instance.get_addons_dir()) is None:
+            raise NotFoundException("Addons directory does not exist")
+        addon_dir = os.path.join(addons_dir, addon_name)
+        version_dir = os.path.join(addon_dir, version_name)
+        definition = instance.data.get(addon_name) or ServerAddonDefinition(
+            instance, addon_dir, scan=False
+        )
+        instance.known_dirs.add(version_dir)
+        if (addon := definition.load_version(version_dir)) is None:
+            instance.known_dirs.discard(version_dir)  # may be still unpacking
+            return None
+        instance.data[addon_name] = definition
+        instance.broken_addons.pop((addon_name, addon.version), None)
+        cls.clear_active_versions_cache()
+        return addon
 
     def log_deprecations(self) -> None:
         """Log a summary of deprecated features used by the addons."""
