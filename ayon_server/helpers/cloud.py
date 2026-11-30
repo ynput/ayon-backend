@@ -328,19 +328,20 @@ class CloudUtils:
         """Ask Ynput Cloud which server addons to install or update.
 
         `addons` are the production bundle addons (name -> version).
-        Returns a list of {"name", "version", "url"}. Raises on failure.
+        Returns a list of {"name", "version", "url"}.
         """
         headers = await cls.get_api_headers()  # raises in offline mode
-        async with httpx.AsyncClient(timeout=ayonconfig.http_timeout) as client:
-            res = await client.post(
-                f"{ayonconfig.ynput_cloud_api_url}/api/ayon/addon-updates",
-                headers=headers,
-                json={"addons": addons, "blacklist": blacklist or []},
-            )
-        if res.status_code >= 400:
-            logger.debug("Unable to fetch addon updates from Ynput Cloud")
+        try:
+            async with httpx.AsyncClient(timeout=ayonconfig.http_timeout) as client:
+                res = await client.post(
+                    f"{ayonconfig.ynput_cloud_api_url}/api/ayon/addon-updates",
+                    headers=headers,
+                    json={"addons": addons, "blacklist": blacklist or []},
+                )
+                res.raise_for_status()
+        except Exception as e:
+            logger.debug(f"Unable to connect to Ynput Cloud for addon updates: {e}")
             return []
-
         addon_data = res.json().get("addons", [])
         result = []
         for addon in addon_data:

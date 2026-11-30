@@ -3,6 +3,7 @@ import time
 
 from ayon_server.addons import AddonLibrary
 from ayon_server.events import EventStream
+from ayon_server.exceptions import NotFoundException
 from ayon_server.helpers.cloud import AddonUpdateModel, CloudUtils
 from ayon_server.helpers.download_addon import download_addon
 from ayon_server.helpers.get_downloaded_addons import get_downloaded_addons
@@ -31,7 +32,8 @@ async def get_production_addons() -> dict[str, str]:
     return {k: v for k, v in addons.items() if v and (k, v) in downloaded}
 
 
-async def download_updates(updates: list[AddonUpdateModel]) -> None:
+async def download_updates(updates: list[AddonUpdateModel]) -> set[tuple[str, str]]:
+    """Download the missing versions, return the updates now on disk."""
     downloaded_addons = get_downloaded_addons()
     for update in updates:
         addon_name, addon_version = update.name, update.version
@@ -49,6 +51,8 @@ async def download_updates(updates: list[AddonUpdateModel]) -> None:
             logger.warning(f"Failed to download {addon_name} {addon_version}: {e}")
             continue
         logger.debug(f"Downloaded addon update {addon_name} {addon_version}")
+    # A failed unpack doesn't raise, so check the disk
+    return {(u.name, u.version) for u in updates} & set(get_downloaded_addons())
 
 
 async def wait_for_replicas(candidates: set[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -85,7 +89,13 @@ async def update_production_bundle(confirmed: set[tuple[str, str]]) -> None:
         for addon_name, addon_version in sorted(confirmed):
             if production_addons.get(addon_name) == addon_version:
                 continue
-            addon = library.addon(addon_name, addon_version)
+            try:
+                addon = library.addon(addon_name, addon_version)
+            except NotFoundException:
+                # Outside the server (maintenance container) nothing hot-loads it
+                if not (loaded := AddonLibrary.load_version(addon_name, addon_version)):
+                    continue
+                addon = loaded
             current = production_addons.get(addon_name)
             if current and (addon_name, current) not in downloaded:
                 # Deleted from disk: no addon to migrate the settings with
@@ -180,8 +190,7 @@ class AutoUpdate(StudioMaintenanceTask):
         if not updates:
             return
 
-        await download_updates(updates)
         # Only versions loaded by every replica go to production
-        candidates = {(u.name, u.version) for u in updates}
-        if confirmed := await wait_for_replicas(candidates):
+        candidates = await download_updates(updates)
+        if candidates and (confirmed := await wait_for_replicas(candidates)):
             await update_production_bundle(confirmed)
