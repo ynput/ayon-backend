@@ -1,3 +1,4 @@
+import os
 from typing import Literal
 
 from fastapi import Query
@@ -5,6 +6,7 @@ from fastapi import Query
 from ayon_server.addons import AddonLibrary
 from ayon_server.api.dependencies import AllowGuests, CurrentUser
 from ayon_server.api.responses import EmptyResponse
+from ayon_server.config import get_addons_dir
 from ayon_server.entities import UserEntity
 from ayon_server.events import EventStream
 from ayon_server.exceptions import (
@@ -296,6 +298,11 @@ async def update_bundle(
                 try:
                     AddonLibrary.addon(addon_name, addon_version)
                 except NotFoundException:
+                    # Installed, but this server has not loaded it yet
+                    if (d := get_addons_dir()) and os.path.isdir(
+                        os.path.join(d, addon_name, addon_version)
+                    ):
+                        continue
                     logger.warning(
                         f"Addon {addon_name} version {addon_version} does not exist, "
                         f"removing from bundle {bundle_name}"
