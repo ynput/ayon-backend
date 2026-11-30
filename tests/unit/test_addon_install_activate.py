@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from ayon_server import installer
+from ayon_server.addons.library import AddonLibrary
 from ayon_server.config import ayonconfig
 from ayon_server.installer.addons import AddonZipInfo, unpack_addon_sync
 
@@ -44,10 +45,21 @@ def test_unpack_rez(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "replaced, hot_load", [(False, True), (True, False), (None, False)]
+    "replaced, known, hot_load",
+    [
+        (False, False, True),
+        (True, False, False),
+        (None, False, False),
+        # deleted (or failed) earlier, still in memory
+        (False, True, False),
+    ],
 )
 async def test_activate_addon(
-    monkeypatch: pytest.MonkeyPatch, replaced: bool | None, hot_load: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replaced: bool | None,
+    known: bool,
+    hot_load: bool,
 ) -> None:
     dispatched: list[tuple[str, dict[str, Any]]] = []
 
@@ -56,6 +68,12 @@ async def test_activate_addon(
         return "id"
 
     monkeypatch.setattr(installer.EventStream, "dispatch", dispatch)
+    monkeypatch.setattr(installer, "get_addons_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(AddonLibrary, "get_addons_dir", lambda self: str(tmp_path))
+    monkeypatch.setattr(AddonLibrary, "_instance", None)
+    if known:
+        AddonLibrary.getinstance().known_dirs.add(str(tmp_path / "foo" / "1.0.0"))
+
     worker = installer.BackgroundInstaller()
     await worker.activate_addon(AddonZipInfo(name="foo", version="1.0.0"), replaced)
 

@@ -153,7 +153,8 @@ async def load_addon_version(
             reason["traceback"] = traceback.format_exc()
         AddonLibrary.unload_addon(addon_name, version_name, reason=reason)
         raise
-    await AddonLibrary.clear_addon_list_cache()
+    finally:
+        await AddonLibrary.clear_addon_list_cache()  # lists broken versions too
 
 
 _load_lock = asyncio.Lock()

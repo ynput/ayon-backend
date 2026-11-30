@@ -1,7 +1,10 @@
 import asyncio
+import os
 
+from ayon_server.addons import AddonLibrary
 from ayon_server.api.system import require_server_restart
 from ayon_server.background.background_worker import BackgroundWorker
+from ayon_server.config import get_addons_dir
 from ayon_server.events import EventStream
 from ayon_server.installer.addons import install_addon_from_url, unpack_addon
 from ayon_server.installer.dependency_packages import download_dependency_package
@@ -92,8 +95,13 @@ class BackgroundInstaller(BackgroundWorker):
     async def activate_addon(
         self, zip_info: AddonZipInfo, replaced: bool | None
     ) -> None:
-        if replaced is False:
-            # A new version: every server loads it live (see lifespan.py)
+        version_dir = os.path.join(
+            get_addons_dir() or "", zip_info.name, zip_info.version
+        )
+        known = version_dir in AddonLibrary.getinstance().known_dirs
+        if replaced is False and not known:
+            # A new version: every server loads it live (see lifespan.py).
+            # A known one was deleted (or failed) earlier and is still in memory.
             await EventStream.dispatch(
                 "addon.hot_load",
                 description=f"Loading addon {zip_info.name} {zip_info.version}",
