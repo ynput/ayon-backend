@@ -4,7 +4,7 @@ import inspect
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ayon_server.enum.enum_item import EnumItem
 from ayon_server.exceptions import AyonException
@@ -15,68 +15,74 @@ from ayon_server.models.field_info import (
     iter_annotation_types,
 )
 from ayon_server.settings.common import BaseSettingsModel
-from ayon_server.types import SimpleValue, camelize
+from ayon_server.types import camelize
 from ayon_server.utils import maybe_run_async
 
 
-class EnumData:
-    """Enum values and per-item metadata, as sent in the settings schema.
+def parse_enum_items(enum: Any) -> list[EnumItem]:
+    """Normalize enum items from settings to EnumItem.
 
-    Labels, icons and colors are maps keyed by value, shared by
-    `enum` (single-select) and `items.enum` (multiselect).
+    Items can be EnumItem, dicts with value and label, or strings.
     """
-
-    def __init__(self) -> None:
-        self.values: list[SimpleValue] = []
-        self.labels: dict[SimpleValue, str] = {}
-        self.icons: dict[SimpleValue, Any] = {}
-        self.colors: dict[SimpleValue, str] = {}
-
-    def add(self, item: Any) -> None:
-        if isinstance(item, str):
-            self.values.append(item)
-            return
-
+    result: list[EnumItem] = []
+    if not isinstance(enum, list):
+        return result
+    for item in enum:
         if isinstance(item, EnumItem):
-            item_data = {
-                "value": item.value,
-                "label": item.label,
-                "icon": item.icon,
-                "color": item.color,
-            }
+            result.append(item)
+        elif isinstance(item, str):
+            result.append(EnumItem(value=item, label=item))
         elif isinstance(item, dict):
             if "value" not in item or "label" not in item:
                 logger.warning(f"Invalid enumerator item: {item}")
-                return
-            item_data = item
-        else:
-            return
+                continue
+            try:
+                result.append(EnumItem(**item))
+            except ValidationError as e:
+                # Keep the item usable when only its extra fields are invalid
+                logger.warning(f"Invalid enumerator item {item}: {e}")
+                result.append(EnumItem(value=item["value"], label=item["label"]))
+    return result
 
-        value = item_data["value"]
-        self.values.append(value)
-        self.labels[value] = item_data["label"]
-        if icon := item_data.get("icon"):
-            if isinstance(icon, BaseModel):
-                icon = icon.model_dump(exclude_none=True, by_alias=True)
-            self.icons[value] = icon
-        if color := item_data.get("color"):
-            self.colors[value] = color
 
-    def apply_to(self, prop: dict[str, Any]) -> None:
-        # enum metadata is our own, shared by items.enum and enum,
-        # so we put it to the schema top level
-        if self.labels:
-            prop["enumLabels"] = self.labels
-        if self.icons:
-            prop["enumIcons"] = self.icons
-        if self.colors:
-            prop["enumColors"] = self.colors
+def apply_enum_items(prop: dict[str, Any], enum_items: list[EnumItem]) -> None:
+    """Set enum values and item labels, icons and colors on a schema property."""
+    values = [item.value for item in enum_items]
+    if "items" in prop:
+        # props.items.enum is for multiselect
+        prop["items"] = {"type": "string", "enum": values}
+        prop.pop("enum", None)
+        prop["uniqueItems"] = True
+    else:
+        # while props.enum is for single-select
+        prop["enum"] = values
+
+    # enum item metadata is our own, shared by items.enum and enum,
+    # so we put it to the schema top level as maps keyed by value
+    # a label equal to the value is the default, so plain string enums send none
+    labels = {item.value: item.label for item in enum_items if item.label != item.value}
+    icons = {
+        item.value: (
+            item.icon.model_dump(exclude_none=True, by_alias=True)
+            if isinstance(item.icon, BaseModel)
+            else item.icon
+        )
+        for item in enum_items
+        if item.icon
+    }
+    colors = {item.value: item.color for item in enum_items if item.color}
+    if labels:
+        prop["enumLabels"] = labels
+    if icons:
+        prop["enumIcons"] = icons
+    if colors:
+        prop["enumColors"] = colors
 
 
 async def process_functional_enum(
     enum_resolver: Callable[..., Any],
     context: dict[str, Any] | None = None,
-) -> EnumData:
+) -> list[EnumItem]:
     if context is None:
         context = {}
 
@@ -98,13 +104,7 @@ async def process_functional_enum(
             ctx_data[key] = None
 
     enum = await maybe_run_async(enum_resolver, **ctx_data)
-
-    enum_data = EnumData()
-    if not isinstance(enum, list):
-        return enum_data
-    for item in enum:
-        enum_data.add(item)
-    return enum_data
+    return parse_enum_items(enum)
 
 
 async def postprocess_settings_schema(  # noqa
@@ -148,13 +148,11 @@ async def postprocess_settings_schema(  # noqa
 
         if field := model.model_fields.get(name):
             field_extra = get_field_extra(field)
-            enum_data = EnumData()
+            enum_items: list[EnumItem] = []
             is_enum = False
             if enum := field_extra.get("enum"):
                 is_enum = True
-
-                for item in enum:
-                    enum_data.add(item)
+                enum_items = parse_enum_items(enum)
 
             elif enum_resolver := field_extra.get("enum_resolver"):
                 is_enum = True
@@ -167,7 +165,7 @@ async def postprocess_settings_schema(  # noqa
 
                 else:
                     try:
-                        enum_data = await process_functional_enum(
+                        enum_items = await process_functional_enum(
                             enum_resolver, context
                         )
                     except AyonException as e:
@@ -175,17 +173,7 @@ async def postprocess_settings_schema(  # noqa
                         prop["disabled"] = True
 
             if is_enum:
-                if "items" in prop:
-                    # props.items.enum is for multiselect
-                    prop["items"] = {"type": "string"}
-                    prop["items"]["enum"] = enum_data.values
-                    prop.pop("enum", None)
-                    prop["uniqueItems"] = True
-                else:
-                    # while props.enum is for single-select
-                    prop["enum"] = enum_data.values
-
-                enum_data.apply_to(prop)
+                apply_enum_items(prop, enum_items)
 
             scope = field_extra.get("scope")
             if scope is None or (not isinstance(scope, list)):
