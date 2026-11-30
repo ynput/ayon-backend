@@ -46,7 +46,7 @@ def parse_enum_items(enum: Any) -> list[EnumItem]:
 
 
 def apply_enum_items(prop: dict[str, Any], enum_items: list[EnumItem]) -> None:
-    """Set enum values and item labels, icons and colors on a schema property."""
+    """Set enum values and items on a schema property."""
     values = [item.value for item in enum_items]
     if "items" in prop:
         # props.items.enum is for multiselect
@@ -57,26 +57,26 @@ def apply_enum_items(prop: dict[str, Any], enum_items: list[EnumItem]) -> None:
         # while props.enum is for single-select
         prop["enum"] = values
 
-    # enum item metadata is our own, shared by items.enum and enum,
-    # so we put it to the schema top level as maps keyed by value
-    # a label equal to the value is the default, so plain string enums send none
+    # enum item data is our own, shared by items.enum and enum,
+    # so we put it to the schema top level
+    if enum_items:
+        prop["enumItems"] = [
+            item.model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_none=True,
+                exclude_defaults=True,
+                # only used by the /api/enum search
+                exclude={"fulltext"},
+            )
+            for item in enum_items
+        ]
+
+    # Kept for clients that don't read enumItems yet. A label equal to
+    # the value is the default, so plain string enums send none.
     labels = {item.value: item.label for item in enum_items if item.label != item.value}
-    icons = {
-        item.value: (
-            item.icon.model_dump(exclude_none=True, by_alias=True)
-            if isinstance(item.icon, BaseModel)
-            else item.icon
-        )
-        for item in enum_items
-        if item.icon
-    }
-    colors = {item.value: item.color for item in enum_items if item.color}
     if labels:
         prop["enumLabels"] = labels
-    if icons:
-        prop["enumIcons"] = icons
-    if colors:
-        prop["enumColors"] = colors
 
 
 async def process_functional_enum(
