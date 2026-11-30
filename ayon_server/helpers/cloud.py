@@ -314,14 +314,6 @@ class CloudUtils:
         return YnputCloudInfoModel(**data)
 
     @classmethod
-    async def get_required_addons(cls) -> list[tuple[str, str]]:
-        """Addon updates stored by the AutoUpdate maintenance task.
-
-        Applied to the production bundle on startup (see addon_update).
-        """
-        return [tuple(a) for a in await Redis.get_json("global", "addon-updates") or []]
-
-    @classmethod
     async def get_addon_updates(
         cls,
         addons: dict[str, str],
