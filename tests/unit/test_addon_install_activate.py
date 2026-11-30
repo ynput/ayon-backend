@@ -28,6 +28,21 @@ def test_unpack_reports_replaced(
     assert (tmp_path / "addons" / "foo" / "1.0.0" / "package.py").is_file()
 
 
+def test_unpack_rez(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ayonconfig, "addons_dir", str(tmp_path / "addons"))
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as zf:
+        zf.writestr("package.py", "name = 'foo'\nversion = '1.0.0'\n")
+        zf.writestr("server/__init__.py", "")
+    zip_info = AddonZipInfo(
+        name="foo", version="1.0.0", zip_path=str(tmp_path / "a.zip"), is_rez=True
+    )
+    assert unpack_addon_sync(zip_info) is False
+    version_dir = tmp_path / "addons" / "foo" / "1.0.0"
+    assert (version_dir / "package.py").is_file()
+    assert (version_dir / "server" / "__init__.py").is_file()
+    assert [p.name for p in (tmp_path / "addons").iterdir()] == ["foo"]
+
+
 @pytest.mark.parametrize(
     "replaced, hot_load", [(False, True), (True, False), (None, False)]
 )

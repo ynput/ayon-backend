@@ -198,34 +198,21 @@ def unpack_addon_sync(zip_info: AddonZipInfo) -> bool:
     os.makedirs(addon_root_dir, exist_ok=True)
     target_dir = os.path.join(addon_root_dir, zip_info.name, zip_info.version)
 
-    with tempfile.TemporaryDirectory(dir=addon_root_dir) as tmpdirname:
+    # Hidden, so the addon scans skip it. In the addons root, so the final
+    # move is an atomic rename and a version never appears half-copied.
+    with tempfile.TemporaryDirectory(dir=addon_root_dir, prefix=".") as tmpdirname:
+        extracted_dir = os.path.join(tmpdirname, "addon")
         with AddonArchive(zip_path) as archive:
-            archive.extract_all(tmpdirname)
+            # rez packages don't have the 'addon' directory
+            archive.extract_all(extracted_dir if zip_info.is_rez else tmpdirname)
 
         replaced = os.path.isdir(target_dir)
         if replaced:
             logger.info(f"Removing existing addon {zip_info.name} {zip_info.version}")
             shutil.rmtree(target_dir)
 
-        # move the extracted files to the target directory
-        if zip_info.is_rez:
-            # rez packages don't have 'addon' directory, we need to move all files
-            # from the temp directory to the target directory
-
-            for root, dirs, files in os.walk(tmpdirname):
-                for file in files:
-                    source_file = os.path.join(root, file)
-                    target_file = os.path.join(
-                        target_dir, os.path.relpath(source_file, tmpdirname)
-                    )
-                    os.makedirs(os.path.dirname(target_file), exist_ok=True)
-                    shutil.move(source_file, target_file)
-
-            # and remove the temp directory
-            shutil.rmtree(tmpdirname)
-
-        else:
-            shutil.move(os.path.join(tmpdirname, "addon"), target_dir)
+        os.makedirs(os.path.dirname(target_dir), exist_ok=True)
+        shutil.move(extracted_dir, target_dir)
     return replaced
 
 
