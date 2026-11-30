@@ -66,7 +66,7 @@ def apply_enum_items(prop: dict[str, Any], enum_items: list[EnumItem]) -> None:
                 by_alias=True,
                 exclude_none=True,
                 exclude_defaults=True,
-                # only used by the /api/enum search
+                # settings widgets do not search by it
                 exclude={"fulltext"},
             )
             for item in enum_items
