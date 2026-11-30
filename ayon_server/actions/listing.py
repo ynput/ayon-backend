@@ -161,9 +161,15 @@ async def evaluate_simple_action(
     """Evaluate if a simple action is available for a given context.
 
     This compares action entity_type, entity_subtypes, allow_muliselection
-    and platforms attributes with the context and returns True
-    if the action is available.
+    and client_types and platforms attributes with the context and returns
+    True if the action is available.
     """
+
+    # Client type filter applies only when the client sent its type,
+    # so clients that don't send it see all actions as before.
+    if action.client_types and context.client_type:
+        if context.client_type not in action.client_types:
+            return False
 
     # Platform filter applies only when the client sent its platform,
     # so clients that don't send it see all actions as before.
