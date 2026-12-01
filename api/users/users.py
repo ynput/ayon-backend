@@ -3,7 +3,6 @@ from typing import Annotated, Any
 from fastapi import Path
 
 from ayon_server.api.auth import SECRET_USER_DATA_KEYS
-from ayon_server.api.clientinfo import ClientInfo
 from ayon_server.api.dependencies import (
     AllowGuests,
     CurrentUser,
@@ -11,7 +10,7 @@ from ayon_server.api.dependencies import (
     UserName,
 )
 from ayon_server.api.responses import EmptyResponse
-from ayon_server.auth.session import DelegatedAccess, Session
+from ayon_server.auth.session import Session, UserSessionModel
 from ayon_server.auth.utils import validate_password
 from ayon_server.entities import UserEntity
 from ayon_server.entities.models.user import UserModel, UserPatchModel, UserPostModel
@@ -210,18 +209,21 @@ async def delete_user(
     return EmptyResponse()
 
 
-@router.patch("/{user_name}", dependencies=[NoDelegatedAccess])
-async def patch_user(
+def apply_user_patch_rules(
     payload: UserPatchModel,
-    user: CurrentUser,
-    user_name: UserName,
-) -> EmptyResponse:
+    user: UserEntity,
+    target_user: UserEntity,
+) -> None:
+    """Limit a patch of `target_user` to what `user` may change.
+
+    Drops the fields `user` may not change and raises when the patch
+    is not allowed. Used by the users API and the users import.
+    """
     if payload.data is None:
         payload.data = {}
     payload.data["updatedBy"] = user.name
-    target_user = await UserEntity.load(user_name)
 
-    if user_name == user.name and (not user.is_manager):
+    if target_user.name == user.name and (not user.is_manager):
         # Normal users can only patch their attributes
         # (such as full name and email)
         payload.data = {}
@@ -252,6 +254,16 @@ async def patch_user(
         raise BadRequestException("Guest users cannot be modified this way")
 
     validate_user_data(payload.data)
+
+
+@router.patch("/{user_name}", dependencies=[NoDelegatedAccess])
+async def patch_user(
+    payload: UserPatchModel,
+    user: CurrentUser,
+    user_name: UserName,
+) -> EmptyResponse:
+    target_user = await UserEntity.load(user_name)
+    apply_user_patch_rules(payload, user, target_user)
 
     attrib_dict = payload.attrib.model_dump(exclude_unset=True)
     avatar_changed = False
@@ -430,18 +442,6 @@ async def rename_user(
 #
 
 
-class UserSessionModel(OPModel):
-    token: str
-    is_service: bool
-    last_used: float
-    client_info: ClientInfo | None = None
-    delegated: DelegatedAccess | None = Field(
-        None,
-        description="Set when the session belongs to an application "
-        "the user gave access to, instead of a login",
-    )
-
-
 class UserSessionsResponseModel(OPModel):
     sessions: list[UserSessionModel]
 
@@ -450,19 +450,12 @@ class UserSessionsResponseModel(OPModel):
 async def get_user_sessions(
     current_user: CurrentUser, user_name: UserName
 ) -> UserSessionsResponseModel:
-    # Admin only: the response contains tokens that allow acting as the user
     if (not current_user.is_admin) and (current_user.name != user_name):
         raise ForbiddenException("You are not allowed to list other users' sessions")
 
     return UserSessionsResponseModel(
         sessions=[
-            UserSessionModel(
-                token=session.token,
-                client_info=session.client_info,
-                is_service=session.is_service,
-                last_used=session.last_used,
-                delegated=session.delegated,
-            )
+            UserSessionModel.from_session(session, current_user)
             async for session in Session.list(user_name)
         ]
     )
@@ -472,9 +465,13 @@ async def get_user_sessions(
 async def delete_user_session(
     current_user: CurrentUser,
     user_name: UserName,
-    session_id: str = Path(...),
+    session_id: str = Path(..., description="Session id or its token"),
 ) -> EmptyResponse:
-    session = await Session.check(session_id, None)
+    session = None
+    async for s in Session.list(user_name):
+        if session_id in (s.id, s.token):
+            session = s
+            break
     if not session:
         raise NotFoundException("Requested session id does not exist")
     if session.user.name != current_user.name and (not current_user.is_manager):
@@ -482,7 +479,7 @@ async def delete_user_session(
             "You are not allowed to delete sessions which don't belong to you"
         )
     msg = f"Logged out by {current_user.name}"
-    await Session.delete(session_id, message=msg)
+    await Session.delete(session.token, message=msg)
     return EmptyResponse()
 
 
@@ -539,12 +536,18 @@ async def assign_access_groups(
     return EmptyResponse()
 
 
-@router.patch("/{user_name}/frontendPreferences", dependencies=[NoDelegatedAccess])
+@router.patch("/{user_name}/frontendPreferences")
 async def set_frontend_preferences(
     patch_data: dict[str, Any],
     user: CurrentUser,
     user_name: UserName,
 ) -> EmptyResponse:
+    # Applications may not, but an administrator acting as the user may:
+    # the web UI saves its layout as it goes.
+    delegated = user.session and user.session.delegated
+    if delegated and not delegated.impersonator:
+        raise ForbiddenException("Applications cannot change frontend preferences")
+
     if (user_name != user.name) and not (user.is_manager):
         # users can only change their own preferences
         # managers can change any preferences
