@@ -225,6 +225,14 @@ class ProjectManagementPermissions(BaseSettingsModel):
         description="Allow users to view or edit the project addon settings",
         widget="permission",
     )
+    force_delete: bool = SettingsField(
+        False,
+        title="Force delete folders",
+        description=(
+            "Allow users to delete folders that contain products, "
+            "together with all their products and versions"
+        ),
+    )
 
 
 # Full permissions model, we separate project and studio permissions here
@@ -240,14 +248,6 @@ class ProjectAdvancedPermissions(BaseSettingsModel):
             "If a user can access a task through the 'Assigned' permission, "
             "enabling this will also show all sibling tasks in the same folder. "
             "When disabled, only the assigned task is visible."
-        ),
-    )
-    force_delete: bool = SettingsField(
-        False,
-        title="Force delete folders",
-        description=(
-            "Allow users to delete folders that contain products, "
-            "together with all their products and versions"
         ),
     )
 
