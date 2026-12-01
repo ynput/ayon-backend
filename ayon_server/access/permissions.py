@@ -227,7 +227,7 @@ class ProjectManagementPermissions(BaseSettingsModel):
     )
     force_delete: bool = SettingsField(
         False,
-        title="Force delete folders",
+        title="Allow force delete folders",
         description=(
             "Allow users to delete folders that contain products, "
             "together with all their products and versions"
