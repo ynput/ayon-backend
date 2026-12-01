@@ -264,6 +264,8 @@ def build_upsert_query(entity_type: str) -> str:
                 AND s.updated_at IS NOT DISTINCT FROM src.updated_at
             )
             AND ($2::uuid[] IS NULL OR src.entity_id = ANY($2))
+            -- A fixed order: concurrent writers lock the rows in the same order
+            ORDER BY src.entity_id
             LIMIT $1
         ),
         upserted AS (

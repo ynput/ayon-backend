@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from ayon_server.access.utils import folder_access_list
 from ayon_server.api.dependencies import CurrentUser, ProjectName
@@ -71,7 +71,7 @@ class FolderSearchRequest(OPModel):
     ] = None
 
     text_search_scope: Annotated[
-        list[str] | None,
+        list[Literal["folder", "task", "product", "version", "comment"]] | None,
         Field(
             title="Text search scope",
             description="Entity types searched by `textSearch` (folder by default)",

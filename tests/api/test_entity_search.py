@@ -15,7 +15,8 @@ def search(client: httpx.Client, project: str, text: str, scope: list[str]) -> l
     """Return the sorted paths of the folders found by textSearch."""
     query = (
         f'{{ project(name: "{project}") {{ folders(textSearch: {json.dumps(text)}, '
-        f"textSearchScope: {json.dumps(scope)}) {{ edges {{ node {{ path }} }} }} }} }}"
+        f"textSearchScope: [{', '.join(scope).upper()}])"
+        " { edges { node { path } } } } }"
     )
     response = client.post("/graphql", json={"query": query})
     assert response.status_code == 200, response.text
@@ -32,7 +33,8 @@ def search_ids(
     """Return the ids of the entities (`field`: tasks, ...) found by textSearch."""
     query = (
         f'{{ project(name: "{project}") {{ {field}(textSearch: {json.dumps(text)}, '
-        f"textSearchScope: {json.dumps(scope)}) {{ edges {{ node {{ id }} }} }} }} }}"
+        f"textSearchScope: [{', '.join(scope).upper()}])"
+        " { edges { node { id } } } } }"
     )
     response = client.post("/graphql", json={"query": query})
     assert response.status_code == 200, response.text
@@ -122,7 +124,7 @@ def test_text_search_of_tasks_products_versions(
         "/graphql",
         json={
             "query": f'{{ project(name: "{name}") {{ tasks(textSearch: "x", '
-            'textSearchScope: ["folder"]) { edges { node { id } } } } }'
+            "textSearchScope: [FOLDER]) { edges { node { id } } } } }"
         },
     )
     assert "Unknown textSearchScope" in response.text
@@ -146,7 +148,7 @@ def test_rest_folder_search(
     }
     assert found({"textSearch": "sh010, robot"}) == {tree["sh010"], tree["robot"]}
     response = api.post(url, json={"textSearch": "x", "textSearchScope": ["bogus"]})
-    assert response.status_code == 400, response.text
+    assert response.status_code == 422, response.text
 
 
 def test_text_search_follows_folder_access(

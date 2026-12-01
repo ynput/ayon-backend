@@ -141,7 +141,7 @@ async def get_folders(
         str | None,
         argdesc(
             "Fuzzy search folders by tasks",
-            'Use `textSearch` with `textSearchScope: ["task"]`',
+            "Use `textSearch` with `textSearchScope: [TASK]`",
         ),
     ] = None,
     global_search: Annotated[
@@ -151,7 +151,7 @@ async def get_folders(
             Fuzzy text search matching folders by their own fields
             or by any of their tasks (same as the REST folder search)
             """,
-            'Use `textSearch` with `textSearchScope: ["folder", "task"]`',
+            "Use `textSearch` with `textSearchScope: [FOLDER, TASK]`",
         ),
     ] = None,
     text_search: ARGTextSearch = None,

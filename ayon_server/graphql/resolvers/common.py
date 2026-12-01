@@ -45,6 +45,15 @@ class EntityVisibility(Enum):
     HIDDEN = "hidden"
 
 
+@strawberry.enum
+class TextSearchScope(Enum):
+    FOLDER = "folder"
+    TASK = "task"
+    PRODUCT = "product"
+    VERSION = "version"
+    COMMENT = "comment"
+
+
 @strawberry.input
 class AttributeFilterInput:
     name: str
@@ -107,7 +116,7 @@ ARGTextSearch = Annotated[
     ),
 ]
 ARGTextSearchScope = Annotated[
-    list[str] | None,
+    list[TextSearchScope] | None,
     argdesc(
         """
         Entity types searched by `textSearch`, the queried type by default.
@@ -635,7 +644,7 @@ async def build_text_search(
     project_name: str,
     entity_type: str,
     text: str,
-    scope: list[str] | None,
+    scope: Iterable[TextSearchScope | str] | None,
 ) -> tuple[str, str]:
     """Return the CTE and the condition selecting entities by textSearch.
 
@@ -645,15 +654,19 @@ async def build_text_search(
     A text without searchable words matches nothing.
     """
     allowed = TEXT_SEARCH_SCOPES[entity_type]
-    scope = scope or [entity_type]
-    if unknown := set(scope) - set(allowed):
+    # GraphQL passes enum members, REST passes their values
+    entity_types = [
+        item.value if isinstance(item, TextSearchScope) else item
+        for item in scope or [entity_type]
+    ]
+    if unknown := set(entity_types) - set(allowed):
         raise BadRequestException(
             f"Unknown textSearchScope for {entity_type}s: {sorted(unknown)}"
             f" (use {', '.join(allowed)})"
         )
 
     cte = await build_search_cte(
-        user, project_name, text, entity_types=scope, limit=None
+        user, project_name, text, entity_types=entity_types, limit=None
     )
     if not cte:
         cte = f"SELECT NULL::uuid AS {entity_type}_id WHERE FALSE"
