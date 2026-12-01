@@ -123,12 +123,25 @@ async def get_users(
     """Return a list of users."""
 
     user = info.context["user"]
-    if project_name is None and projects is None:
+
+    projects = list(projects or [])
+    if project_name and project_name not in projects:
+        projects.append(project_name)
+
+    # No project filter means the whole user directory
+    if not projects:
         user.check_permissions("studio.list_all_users")
 
     if user.is_guest:
         # TODO: allow listing users assigned to the same project?
         return UsersConnection(edges=[])
+
+    if projects:
+        try:
+            user.check_permissions("studio.list_all_users")
+        except ForbiddenException:
+            for pname in projects:
+                await user.ensure_project_access(pname)
 
     # Filter by name
 
@@ -168,11 +181,6 @@ async def get_users(
         sql_conditions.append("users.data->>'isSupport' IS DISTINCT FROM 'true'")
 
     # Filter by project
-
-    if projects is None:
-        projects = []
-    if project_name and project_name not in projects:
-        projects.append(project_name)
 
     info.context["user_project_list"] = projects
 
