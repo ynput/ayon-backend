@@ -33,15 +33,21 @@ def parse_enum_items(enum: Any) -> list[EnumItem]:
         elif isinstance(item, str):
             result.append(EnumItem(value=item, label=item))
         elif isinstance(item, dict):
-            if "value" not in item or "label" not in item:
+            value = item.get("value")
+            label = item.get("label")
+            if value is None or label is None:
                 logger.warning(f"Invalid enumerator item: {item}")
                 continue
             try:
                 result.append(EnumItem(**item))
+                continue
             except ValidationError as e:
-                # Keep the item usable when only its extra fields are invalid
                 logger.warning(f"Invalid enumerator item {item}: {e}")
-                result.append(EnumItem(value=item["value"], label=item["label"]))
+            # Keep the item usable when only its extra fields are invalid
+            try:
+                result.append(EnumItem(value=value, label=label))
+            except ValidationError:
+                pass
     return result
 
 
