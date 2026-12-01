@@ -270,8 +270,8 @@ class TestFolders:
         group = f"apitest_{uuid.uuid4().hex[:8]}"
         group_url = f"/api/accessGroups/{group}/_"
 
-        def save_group(force_delete: bool) -> None:
-            data = {"advanced": {"force_delete": force_delete}}
+        def save_group(manage: bool) -> None:
+            data = {"project": {"manage": manage}}
             response = api.put(group_url, json=data)
             assert response.status_code == 204, response.text
 
