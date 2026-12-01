@@ -2,7 +2,7 @@ import asyncio
 
 from ayon_server.entity_search.search import (
     MAX_TERMS,
-    build_search_cte,
+    _build_search_cte,
     like_pattern,
     parse_query,
     prefix_lexeme,
@@ -42,7 +42,7 @@ def test_parse_query():
 
 def test_groups_stay_inside_access_filters():
     # Short terms: no folder path lookup, so no database is needed
-    cte = asyncio.run(build_search_cte("p", "aa, bb", folder_access=["x%"]))
+    cte = asyncio.run(_build_search_cte("p", "aa, bb", folder_access=["x%"]))
     assert cte
     where = cte.split("WHERE", 1)[1]
     assert where.strip().startswith("((") and ") OR (" in where

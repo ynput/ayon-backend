@@ -507,11 +507,11 @@ async def get_folders(
             sql_conditions.append(cond)
 
     if text_search:
-        if ts := await build_text_search(
+        cte, condition = await build_text_search(
             info.context["user"], project_name, "folder", text_search, text_search_scope
-        ):
-            sql_cte.append(ts[0])
-            sql_conditions.append(ts[1])
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
 
     #
     # Filter

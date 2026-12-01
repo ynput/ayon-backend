@@ -182,11 +182,11 @@ async def search_folders(
         )
 
     if payload.text_search:
-        if ts := await build_text_search(
+        cte, condition = await build_text_search(
             user, project_name, "folder", payload.text_search, payload.text_search_scope
-        ):
-            sql_cte.append(ts[0])
-            sql_conditions.append(ts[1])
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
 
     #
     # Filtering by tasks

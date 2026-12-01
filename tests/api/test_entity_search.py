@@ -99,6 +99,8 @@ def test_text_search_scopes_and_paths(
     assert search(api, name, "renderLighting v001", ["version"]) == ["/shots/sh010"]
     # Comments do not match by the folder path
     assert search(api, name, "sh010 retake", ["comment"]) == []
+    # A text without searchable words matches nothing
+    assert search(api, name, "a #", ["folder"]) == []
 
 
 def test_text_search_of_tasks_products_versions(

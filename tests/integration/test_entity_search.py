@@ -188,9 +188,9 @@ def test_repaired_values_are_reindexed(run) -> None:
 
 
 async def _hits(text: str, **kwargs) -> list[str]:
-    from ayon_server.entity_search.search import build_search_cte
+    from ayon_server.entity_search.search import _build_search_cte
 
-    cte = await build_search_cte(PROJECT, text, limit=None, **kwargs)
+    cte = await _build_search_cte(PROJECT, text, limit=None, **kwargs)
     assert cte
     return [row["entity_type"] for row in await Postgres.fetch(cte)]
 
@@ -259,3 +259,41 @@ def test_dynamic_enums_are_not_free_text(run, monkeypatch) -> None:
         ],
     )
     assert indexed_attributes()["folder"] == ["code"]
+
+
+def _restricted_user(folder_paths: list[str]) -> SimpleNamespace:
+    """A user who reads only these folders (quoted, as folder_access_list
+    returns them), all attributes, sibling tasks and uncategorized comments."""
+    perms = SimpleNamespace(
+        attrib_read=SimpleNamespace(enabled=False),
+        advanced=SimpleNamespace(show_sibling_tasks=True),
+    )
+    return SimpleNamespace(
+        name="restricted",
+        is_manager=False,
+        is_guest=False,
+        path_access_cache={PROJECT: {"read": folder_paths}},
+        permissions=lambda project_name: perms,
+    )
+
+
+async def _search_applies_user_access() -> None:
+    from ayon_server.entity_search import backfill
+    from ayon_server.entity_search.search import search
+
+    async with Postgres.transaction():
+        await _create_project()
+        await backfill(PROJECT)
+
+        async def found(user) -> list[str]:
+            rows = await search(user, PROJECT, "sh010", entity_types=["folder"])
+            return [row["folder_path"] for row in rows]
+
+        assert await found(None) == ["sh010"]
+        assert await found(_restricted_user(['"sh010"', '"sh010/%"'])) == ["sh010"]
+        assert await found(_restricted_user(['"sh020"', '"sh020/%"'])) == []
+        raise Rollback()
+
+
+def test_search_applies_user_access(run) -> None:
+    _rolled_back(run, _search_applies_user_access())

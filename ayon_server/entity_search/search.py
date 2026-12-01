@@ -1,10 +1,14 @@
 __all__ = ["build_search_cte", "search"]
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from ayon_server.exceptions import ForbiddenException
 from ayon_server.helpers.hierarchy_cache import AYON_INTERNAL_FOLDER_NAME
 from ayon_server.lib.postgres import Postgres
+
+if TYPE_CHECKING:
+    from ayon_server.entities import UserEntity
 
 from .indexer import indexed_attributes
 
@@ -178,7 +182,85 @@ def build_term(
     return score, f"({like} OR {infix} OR {vector})"
 
 
+async def get_access_limits(
+    user: "UserEntity | None", project_name: str
+) -> dict[str, Any]:
+    """Return the limits of `_build_search_cte` for what the user can read.
+
+    Folder access as in the resolvers, tasks hidden by `show_sibling_tasks`,
+    comment categories as in the activities resolver and readable attributes
+    as in `graphql.utils.process_attrib_data`. No user = no limits.
+    """
+    # Imported here: the access modules import the entities
+    from ayon_server.access.task_access import FullAccess, create_task_acl
+    from ayon_server.access.utils import folder_access_list
+    from ayon_server.activities.activity_categories import ActivityCategories
+
+    if user is None or user.is_manager:
+        return {}
+    if user.is_guest:
+        # Guests see entities through entity lists only
+        raise ForbiddenException("Guests cannot use text search")
+
+    # Access lists hold SQL array literal items (quoted), the query takes values
+    folder_access = await folder_access_list(user, project_name, "read")
+    limits: dict[str, Any] = {
+        "folder_access": None
+        if folder_access is None
+        else [path.strip('"') for path in folder_access],
+        "comment_categories": await ActivityCategories.get_accessible_categories(
+            user, project_name=project_name
+        ),
+    }
+    perms = user.permissions(project_name)
+    if perms.attrib_read.enabled:
+        limits["readable_attributes"] = perms.attrib_read.attributes
+    if not perms.advanced.show_sibling_tasks:
+        access_groups = user.data.get("accessGroups", {}).get(project_name, [])
+        try:
+            paths, assigned = await create_task_acl(project_name, access_groups)
+        except FullAccess:
+            pass
+        else:
+            limits["task_access"] = (
+                sorted({path.strip('"') for path in paths}),
+                user.name if assigned else None,
+            )
+    return limits
+
+
 async def build_search_cte(
+    user: "UserEntity | None",
+    project_name: str,
+    text: str,
+    *,
+    entity_types: list[str] | None = None,
+    limit: int | None = 50,
+) -> str | None:
+    """Return a query selecting the best search hits the user may see.
+
+    The rows are the `entity_search` rows with `folder_path` and `rank`.
+    A term matches the beginning of a word, or (3+ characters) anywhere in
+    the literals (names, labels), the folder path (not for comments) and
+    the free-text attributes other than the description. All terms of a
+    group must match, any group may (see `parse_query`). Accents are ignored.
+    Returns None when the text has no terms.
+
+    Hits are limited to what the user can read (see `get_access_limits`),
+    `user=None` searches without limits. Nothing in the internal folder
+    matches. With `limit=None`, all hits are returned unordered
+    (to filter by them).
+    """
+    return await _build_search_cte(
+        project_name,
+        text,
+        entity_types=entity_types,
+        limit=limit,
+        **await get_access_limits(user, project_name),
+    )
+
+
+async def _build_search_cte(
     project_name: str,
     text: str,
     *,
@@ -189,14 +271,7 @@ async def build_search_cte(
     comment_categories: list[str] | None = None,
     readable_attributes: list[str] | None = None,
 ) -> str | None:
-    """Return a query selecting the best search hits, without arguments.
-
-    The rows are the `entity_search` rows with `folder_path` and `rank`.
-    A term matches the beginning of a word, or (3+ characters) anywhere in
-    the literals (names, labels), the folder path (not for comments) and
-    the free-text attributes other than the description. All terms of a
-    group must match, any group may (see `parse_query`). Accents are ignored.
-    Returns None when the text has no terms.
+    """`build_search_cte` with explicit limits, None = no limit.
 
     `folder_access` limits the rows to folder paths (LIKE patterns),
     `task_access` limits the rows of tasks and their comments to folder
@@ -204,8 +279,6 @@ async def build_search_cte(
     limits the comments to these categories and uncategorized ones,
     `readable_attributes` leaves out the description and the free-text
     attributes of entity types with any other attribute.
-    None means no limit. Nothing in the internal folder matches.
-    With `limit=None`, all hits are returned unordered (to filter by them).
     """
     groups = parse_query(text)
     if not groups:
@@ -272,29 +345,19 @@ async def build_search_cte(
 
 
 async def search(
+    user: "UserEntity | None",
     project_name: str,
     text: str,
     *,
     entity_types: list[str] | None = None,
     limit: int = 50,
-    folder_access: list[str] | None = None,
-    task_access: tuple[list[str], str | None] | None = None,
-    comment_categories: list[str] | None = None,
-    readable_attributes: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return the best matches for all whitespace-separated terms of the text.
+    """Return the best matches the user may see, with the entities they belong to.
 
     See `build_search_cte` for the arguments.
     """
     cte = await build_search_cte(
-        project_name,
-        text,
-        entity_types=entity_types,
-        limit=limit,
-        folder_access=folder_access,
-        task_access=task_access,
-        comment_categories=comment_categories,
-        readable_attributes=readable_attributes,
+        user, project_name, text, entity_types=entity_types, limit=limit
     )
     if not cte:
         return []

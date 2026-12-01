@@ -6,9 +6,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import strawberry
 from strawberry.types.arguments import StrawberryArgumentAnnotation
 
-from ayon_server.access.task_access import FullAccess, create_task_acl
 from ayon_server.access.utils import folder_access_list
-from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.config import ayonconfig
 from ayon_server.entities.core import attribute_library
 from ayon_server.entities.core.attrib import INHERITING_ENTITY_TYPES, resolve_attrib
@@ -638,14 +636,13 @@ async def build_text_search(
     entity_type: str,
     text: str,
     scope: list[str] | None,
-) -> tuple[str, str] | None:
+) -> tuple[str, str]:
     """Return the CTE and the condition selecting entities by textSearch.
 
     The access to the returned entities is applied by the resolver
-    conditions. Here, hits of tasks hidden by `show_sibling_tasks`, of
-    comments in unreadable categories and of unreadable attributes are left
-    out, so they cannot reveal their texts through the entity they belong to.
-    Returns None when the text has no searchable words.
+    conditions, `build_search_cte` leaves out hits the user cannot read,
+    so they cannot reveal their texts through the entity they belong to.
+    A text without searchable words matches nothing.
     """
     allowed = TEXT_SEARCH_SCOPES[entity_type]
     scope = scope or [entity_type]
@@ -655,41 +652,11 @@ async def build_text_search(
             f" (use {', '.join(allowed)})"
         )
 
-    task_access = None
-    comment_categories = None
-    readable_attributes = None  # as in graphql.utils.process_attrib_data
-    if user.is_guest:
-        # Guests see entities through entity lists only
-        raise ForbiddenException("Guests cannot use text search")
-    if not user.is_manager:
-        perms = user.permissions(project_name)
-        if perms.attrib_read.enabled:
-            readable_attributes = perms.attrib_read.attributes
-        if not perms.advanced.show_sibling_tasks:
-            access_groups = user.data.get("accessGroups", {}).get(project_name, [])
-            try:
-                paths, assigned = await create_task_acl(project_name, access_groups)
-            except FullAccess:
-                pass
-            else:
-                # The paths are quoted for an SQL array literal
-                paths = {path.strip('"') for path in paths}
-                task_access = (sorted(paths), user.name if assigned else None)
-        comment_categories = await ActivityCategories.get_accessible_categories(
-            user, project_name=project_name
-        )
-
     cte = await build_search_cte(
-        project_name,
-        text,
-        entity_types=scope,
-        limit=None,
-        task_access=task_access,
-        comment_categories=comment_categories,
-        readable_attributes=readable_attributes,
+        user, project_name, text, entity_types=scope, limit=None
     )
     if not cte:
-        return None
+        cte = f"SELECT NULL::uuid AS {entity_type}_id WHERE FALSE"
     return (
         f"text_search_hits AS ({cte})",
         f"{entity_type}s.id IN (SELECT {entity_type}_id FROM text_search_hits)",
