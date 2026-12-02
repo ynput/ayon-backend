@@ -147,7 +147,9 @@ async def get_events(
     ]
     # Payloads can be large: loading them for every event blocks the server
     if FieldInfo(info).any_endswith("payload"):
-        columns.append("payload")
+        # As text: event_from_record decodes one payload at a time,
+        # decoding all of them at once triggers full garbage collections
+        columns.append("payload::text AS payload")
 
     query = f"""
         SELECT {cursor}, {", ".join(columns)} FROM public.events
