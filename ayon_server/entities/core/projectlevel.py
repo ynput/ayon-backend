@@ -314,7 +314,7 @@ class ProjectLevelEntity(BaseEntity[ProjectLevelModelT]):
                 code: str | None = None
                 if self.entity_type == "folder":
                     _ = e  # TODO: use this
-                    detail = "Unable to delete a folder with products or tasks."
+                    detail = "Unable to delete a folder that contains products."
                     code = "delete-folder-with-children"
                 raise ConstraintViolationException(detail, code=code)
 

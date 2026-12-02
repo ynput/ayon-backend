@@ -14,7 +14,7 @@ PROJECT = "test_featured_versions"
 
 # product, version, status. Creation order follows the list order.
 VERSIONS = [
-    # p1: v3 is the newest, v2 the newest done, a hero points to v1
+    # p1: v3 is the latest, v2 the latest done, a hero points to v1
     ("p1", 1, "Approved"),
     ("p1", 2, "Approved"),
     ("p1", 3, "In progress"),
@@ -22,6 +22,11 @@ VERSIONS = [
     # p2: nothing is done and there is no hero
     ("p2", 1, "In progress"),
     ("p2", 2, "In progress"),
+    # p3: created out of order, "latest" is the highest version number (v3),
+    # not the newest one (v1)
+    ("p3", 3, "Approved"),
+    ("p3", 2, "In progress"),
+    ("p3", 1, "Approved"),
 ]
 
 STATUSES = {"Approved": "done", "In progress": "in_progress"}
@@ -58,7 +63,7 @@ async def _create_project() -> None:
         """,
         _uuid("folder"),
     )
-    for product in ("p1", "p2"):
+    for product in ("p1", "p2", "p3"):
         await Postgres.execute(
             """
             INSERT INTO products (id, name, folder_id, product_type, status)
@@ -116,18 +121,19 @@ def _id(product: str, version: int | None) -> str | None:
 
 
 @pytest.mark.parametrize(
-    "flags, p1, p2",
+    "flags, p1, p2, p3",
     [
-        (["latest"], 3, 2),
-        (["latestDone"], 2, None),
-        (["hero"], 1, None),
-        (["latestDone", "latest"], 2, 2),
-        (["hero", "latestDone", "latest"], 1, 2),
-        (["latest", "hero"], 3, 2),
+        (["latest"], 3, 2, 3),
+        (["latestDone"], 2, None, 3),
+        (["hero"], 1, None, None),
+        (["latestDone", "latest"], 2, 2, 3),
+        (["hero", "latestDone", "latest"], 1, 2, 3),
+        (["latest", "hero"], 3, 2, 3),
     ],
 )
-def test_featured_version_per_product(run, flags, p1, p2):
+def test_featured_version_per_product(run, flags, p1, p2, p3):
     assert run(_featured(flags)) == {
         _uuid("p1"): _id("p1", p1),
         _uuid("p2"): _id("p2", p2),
+        _uuid("p3"): _id("p3", p3),
     }

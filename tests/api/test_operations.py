@@ -6,10 +6,12 @@ project (see `temp_project`).
 """
 
 import struct
+import time
 import uuid
 import zlib
 from typing import Any
 
+import httpx
 import pytest
 
 from .conftest import GraphQL, TempProject, operation
@@ -252,6 +254,60 @@ class TestFolders:
         assert project.op("delete", "folder", root, force=True)["success"]
         assert not project.exists("folder", root)
         assert not project.exists("product", product_id)
+
+    def test_force_delete_needs_permission(
+        self,
+        api: httpx.Client,
+        other_user: httpx.Client,
+        project: TempProject,
+    ):
+        root = folder(project)
+        product_id = product(project, root)
+        other_name = other_user.get("/api/users/me").json()["name"]
+        url = f"/api/projects/{project.name}/operations"
+        payload = {"operations": [operation("delete", "folder", root, force=True)]}
+
+        group = f"apitest_{uuid.uuid4().hex[:8]}"
+        group_url = f"/api/accessGroups/{group}/_"
+
+        def save_group(force_delete: bool) -> None:
+            data = {"project": {"force_delete": force_delete}}
+            response = api.put(group_url, json=data)
+            assert response.status_code == 204, response.text
+
+        def force_delete_status() -> int:
+            response = other_user.post(url, json=payload)
+            assert response.status_code == 200, response.text
+            result = response.json()["operations"][0]
+            return 204 if result["success"] else result["status"]
+
+        def expect(status: int) -> None:
+            # access groups reload asynchronously
+            for _ in range(20):
+                if force_delete_status() == status:
+                    return
+                time.sleep(0.1)
+            assert force_delete_status() == status
+
+        save_group(False)
+        try:
+            response = api.patch(
+                f"/api/users/{other_name}/accessGroups",
+                json={
+                    "accessGroups": [{"project": project.name, "accessGroups": [group]}]
+                },
+            )
+            assert response.status_code == 204, response.text
+
+            expect(403)
+            assert project.exists("product", product_id)
+
+            save_group(True)
+            expect(204)
+            assert not project.exists("folder", root)
+            assert not project.exists("product", product_id)
+        finally:
+            api.delete(group_url)
 
 
 #

@@ -392,6 +392,7 @@ class FeaturedVersions:
     p1: v1 done, v2 done, v3 not done, hero of v1
     p2: v1, v2 not done, no hero
     p3: v1 done, hero of v1
+    p4: created as v3 done, v2, v1 done (latest is the highest number)
     """
 
     def __init__(self, lists: ListFixture):
@@ -403,6 +404,7 @@ class FeaturedVersions:
             "p1": [(1, done), (2, done), (3, not_done), (-1, done)],
             "p2": [(1, not_done), (2, not_done)],
             "p3": [(1, done), (-1, done)],
+            "p4": [(3, done), (2, not_done), (1, done)],
         }
         self.product_ids: list[str] = []
         self.versions: dict[str, str] = {}
@@ -431,12 +433,12 @@ def featured(lists: ListFixture) -> FeaturedVersions:
 @pytest.mark.parametrize(
     "flags, expected",
     [
-        (["latest"], ["p1v3", "p2v2", "p3v1"]),
-        (["latestDone"], ["p1v2", "p3v1"]),
+        (["latest"], ["p1v3", "p2v2", "p3v1", "p4v3"]),
+        (["latestDone"], ["p1v2", "p3v1", "p4v3"]),
         (["hero"], ["p1v1", "p3v1"]),
-        (["latestDone", "latest"], ["p1v2", "p2v2", "p3v1"]),
-        (["hero", "latestDone", "latest"], ["p1v1", "p2v2", "p3v1"]),
-        (["latest", "hero"], ["p1v3", "p2v2", "p3v1"]),
+        (["latestDone", "latest"], ["p1v2", "p2v2", "p3v1", "p4v3"]),
+        (["hero", "latestDone", "latest"], ["p1v1", "p2v2", "p3v1", "p4v3"]),
+        (["latest", "hero"], ["p1v3", "p2v2", "p3v1", "p4v3"]),
         ([], []),
     ],
 )
