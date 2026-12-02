@@ -1,79 +1,88 @@
 """Featured version of a product: hero, latest done or latest.
 
-The versions resolver picks the featured version with LATERAL joins that are
-built into its staged query. Entity list items need the same answer for
-versions that are already selected by the list, so this module gives it as
-one SQL expression that can be used as a column.
+Shared by `featuredOnly` of the versions query and of entity list items, so
+both pick the same version. Each candidate is a LATERAL join on the product
+of a versions row: a scalar subquery in WHERE is several times slower on
+large projects when sorting.
 """
 
 from ayon_server.exceptions import BadRequestException
 
-FEATURED_VERSION_FLAGS = ("hero", "latestDone", "latest")
+# featuredOnly flag -> alias of its join
+FEATURED_JOINS = {"hero": "hp", "latestDone": "ldv", "latest": "lv"}
 
 
-def _flag_subquery(project_name: str, flag: str, version_alias: str) -> str:
+def done_statuses_cte(project_name: str) -> str:
+    """CTE with the names of the statuses in the done state (used by ldv)."""
+    return f"""
+        done_statuses AS MATERIALIZED (
+            SELECT name from project_{project_name}.statuses
+            WHERE data->>'state' = 'done'
+        )
+        """
+
+
+def featured_version_joins(project_name: str, version_alias: str) -> dict[str, str]:
+    """LATERAL joins with the candidate versions of the row's product.
+
+    `version_alias` names the versions row of the query. ldv needs
+    the `done_statuses_cte`.
+    """
     schema = f"project_{project_name}"
     product_id = f"{version_alias}.product_id"
-
-    if flag == "hero":
-        # The version a hero version of the product points to
-        return f"""(
-            SELECT v.id
-            FROM {schema}.versions AS v
-            INNER JOIN {schema}.versions AS h
-            ON h.product_id = v.product_id
-            AND h.version < 0
-            AND ABS(h.version) = v.version
-            WHERE v.product_id = {product_id}
-            LIMIT 1
-        )"""
-
-    if flag == "latestDone":
-        # The newest version whose status has the "done" state
-        return f"""(
-            SELECT v.id
-            FROM {schema}.versions AS v
-            WHERE v.product_id = {product_id}
-            AND v.version >= 0
-            AND v.status IN (
-                SELECT name FROM {schema}.statuses
-                WHERE data->>'state' = 'done'
-            )
-            ORDER BY v.creation_order DESC
-            LIMIT 1
-        )"""
-
-    if flag == "latest":
-        return f"""(
-            SELECT v.id
-            FROM {schema}.versions AS v
-            WHERE v.product_id = {product_id}
-            AND v.version >= 0
-            ORDER BY v.creation_order DESC
-            LIMIT 1
-        )"""
-
-    raise BadRequestException(
-        f"Invalid featuredOnly value: '{flag}'. "
-        f"Must be one of {', '.join(repr(f) for f in FEATURED_VERSION_FLAGS)}."
-    )
+    return {
+        "lv": f"""
+            LEFT JOIN LATERAL (
+                SELECT id
+                FROM {schema}.versions lv_inner
+                WHERE lv_inner.product_id = {product_id}
+                AND lv_inner.version >= 0
+                ORDER BY lv_inner.creation_order DESC
+                LIMIT 1
+            ) lv ON true
+            """,
+        "ldv": f"""
+            LEFT JOIN LATERAL (
+                SELECT v.id
+                FROM {schema}.versions v
+                WHERE v.product_id = {product_id}
+                AND v.version >= 0
+                AND v.status IN (SELECT name FROM done_statuses)
+                ORDER BY v.creation_order DESC
+                LIMIT 1
+            ) ldv ON true
+            """,
+        # The version the product's hero points to, on every row
+        # of the product (not only on that version's row)
+        "hp": f"""
+            LEFT JOIN LATERAL (
+                SELECT v.id
+                FROM {schema}.versions AS h
+                INNER JOIN {schema}.versions AS v
+                ON v.product_id = h.product_id
+                AND v.version = ABS(h.version)
+                WHERE h.product_id = {product_id}
+                AND h.version < 0
+                LIMIT 1
+            ) hp ON true
+            """,
+    }
 
 
-def featured_version_id_expression(
-    project_name: str,
-    flags: list[str],
-    version_alias: str,
-) -> str:
-    """SQL expression for the id of the featured version of a product.
+def featured_version_id(flags: list[str]) -> tuple[list[str], str]:
+    """Return the joins needed and the id of the featured version.
 
-    `version_alias` names a versions row in the surrounding query; the
-    expression returns the featured version of that row's product, trying
-    the flags in the given order (the first one that exists wins), the same
-    as `featuredOnly` of the versions query. NULL when none of them exists.
+    The flags are tried in the given order, the first candidate that
+    exists wins. The id is NULL when there is none.
     """
     if not flags:
         raise BadRequestException("featuredOnly needs at least one value")
-    subqueries = [_flag_subquery(project_name, f, version_alias) for f in flags]
-    if len(subqueries) == 1:
-        return subqueries[0]
-    return f"COALESCE({', '.join(subqueries)})"
+    aliases = []
+    for flag in flags:
+        if flag not in FEATURED_JOINS:
+            raise BadRequestException(
+                f"Invalid featuredOnly value: '{flag}'. "
+                f"Must be one of {', '.join(repr(f) for f in FEATURED_JOINS)}."
+            )
+        aliases.append(FEATURED_JOINS[flag])
+    return aliases, f"COALESCE({', '.join(f'{a}.id' for a in aliases)})"

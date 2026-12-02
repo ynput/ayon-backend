@@ -1,4 +1,4 @@
-"""The featured version expression used by entity list items, in Postgres.
+"""The featured version joins of versions and entity list items, in Postgres.
 
 Everything runs in a project schema created in a transaction,
 which is rolled back at the end.
@@ -83,18 +83,23 @@ async def _create_project() -> None:
 
 async def _featured(flags: list[str]) -> dict[str | None, str | None]:
     from ayon_server.graphql.resolvers.featured_versions import (
-        featured_version_id_expression,
+        done_statuses_cte,
+        featured_version_id,
+        featured_version_joins,
     )
 
     result: dict[str | None, str | None] = {}
     try:
         async with Postgres.transaction():
             await _create_project()
-            expr = featured_version_id_expression(PROJECT, flags, "e")
+            aliases, featured_id = featured_version_id(flags)
+            joins = featured_version_joins(PROJECT, "e")
             rows = await Postgres.fetch(
                 f"""
-                SELECT DISTINCT e.product_id, {expr} AS featured
+                WITH {done_statuses_cte(PROJECT)}
+                SELECT DISTINCT e.product_id, {featured_id} AS featured
                 FROM project_{PROJECT}.versions e
+                {" ".join(joins[alias] for alias in dict.fromkeys(aliases))}
                 """
             )
             result = {_hex(r["product_id"]): _hex(r["featured"]) for r in rows}

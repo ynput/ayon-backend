@@ -30,7 +30,11 @@ from .common import (
     get_resolved_attrib_expression,
     resolve,
 )
-from .featured_versions import featured_version_id_expression
+from .featured_versions import (
+    done_statuses_cte,
+    featured_version_id,
+    featured_version_joins,
+)
 from .field_stats import (
     MetricTargetInput,
     generate_field_stats,
@@ -560,7 +564,10 @@ async def get_entity_list_items(
             raise BadRequestException("featuredOnly is supported for version lists")
         if not featured_only:
             return EntityListItemsConnection(edges=[])
-        featured_id = featured_version_id_expression(project_name, featured_only, "e")
+        aliases, featured_id = featured_version_id(featured_only)
+        featured_joins = featured_version_joins(project_name, "e")
+        sql_cte.append(done_statuses_cte(project_name))
+        sql_joins.extend(featured_joins[alias] for alias in dict.fromkeys(aliases))
         sql_columns.append(f"{featured_id} AS _featured_version_id")
         sql_conditions.append("entity_id = _featured_version_id")
 
