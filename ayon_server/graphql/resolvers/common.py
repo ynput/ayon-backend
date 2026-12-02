@@ -1,7 +1,7 @@
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import strawberry
 from strawberry.types.arguments import StrawberryArgumentAnnotation
@@ -10,13 +10,21 @@ from ayon_server.access.utils import folder_access_list
 from ayon_server.config import ayonconfig
 from ayon_server.entities.core import attribute_library
 from ayon_server.entities.core.attrib import INHERITING_ENTITY_TYPES, resolve_attrib
-from ayon_server.exceptions import ForbiddenException, ServiceUnavailableException
+from ayon_server.entity_search.search import build_search_cte
+from ayon_server.exceptions import (
+    BadRequestException,
+    ForbiddenException,
+    ServiceUnavailableException,
+)
 from ayon_server.graphql.types import Info, PageInfo
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.utils import SQLTool, json_dumps
 
 from .pagination import OrderBySequence, encode_cursor
+
+if TYPE_CHECKING:
+    from ayon_server.entities import UserEntity
 
 DEFAULT_PAGE_SIZE = 100
 
@@ -35,6 +43,15 @@ class EntityVisibility(Enum):
     ALL = "all"
     VISIBLE = "visible"
     HIDDEN = "hidden"
+
+
+@strawberry.enum
+class TextSearchScope(Enum):
+    FOLDER = "folder"
+    TASK = "task"
+    PRODUCT = "product"
+    VERSION = "version"
+    COMMENT = "comment"
 
 
 @strawberry.input
@@ -58,9 +75,13 @@ class ColumnMetadata:
     nested_sub_type: ColumnMetadataDataType | None = None
 
 
-def argdesc(description: str) -> StrawberryArgumentAnnotation:
+def argdesc(
+    description: str, deprecation_reason: str | None = None
+) -> StrawberryArgumentAnnotation:
     description = "\n".join([line.strip() for line in description.split("\n")])
-    return strawberry.argument(description=description)
+    return strawberry.argument(
+        description=description, deprecation_reason=deprecation_reason
+    )
 
 
 def sortdesc(sort_options: dict[str, str]) -> StrawberryArgumentAnnotation:
@@ -83,6 +104,26 @@ ARGHasLinks = Annotated[HasLinksFilter | None, argdesc("Filter by links presence
 ARGIncludeInternalFolder = Annotated[
     bool,
     argdesc("Whether to include the AYON internal folder and its descendants"),
+]
+ARGTextSearch = Annotated[
+    str | None,
+    argdesc(
+        """
+        Entities with a match of `textSearchScope` for all words (paths, names,
+        labels and attributes anywhere; descriptions and comments from the
+        beginning of a word). Comma separates alternatives.
+        """
+    ),
+]
+ARGTextSearchScope = Annotated[
+    list[TextSearchScope] | None,
+    argdesc(
+        """
+        Entity types searched by `textSearch`, the queried type by default.
+        Folders: folder, task, product, version, comment. Tasks: task, comment.
+        Products: product, version, comment. Versions: version, comment.
+        """
+    ),
 ]
 ARGVisibility = Annotated[
     EntityVisibility,
@@ -587,3 +628,49 @@ def build_search_conditions(
         return f"({SQLTool.conditions(t1_conds, 'OR', add_where=False)})"
 
     return None
+
+
+# Search rows carry the ids of the entities they belong to (see entity_search)
+TEXT_SEARCH_SCOPES = {
+    "folder": ["folder", "task", "product", "version", "comment"],
+    "task": ["task", "comment"],
+    "product": ["product", "version", "comment"],
+    "version": ["version", "comment"],
+}
+
+
+async def build_text_search(
+    user: "UserEntity",
+    project_name: str,
+    entity_type: str,
+    text: str,
+    scope: Iterable[TextSearchScope | str] | None,
+) -> tuple[str, str]:
+    """Return the CTE and the condition selecting entities by textSearch.
+
+    The access to the returned entities is applied by the resolver
+    conditions, `build_search_cte` leaves out hits the user cannot read,
+    so they cannot reveal their texts through the entity they belong to.
+    A text without searchable words matches nothing.
+    """
+    allowed = TEXT_SEARCH_SCOPES[entity_type]
+    # GraphQL passes enum members, REST passes their values
+    entity_types = [
+        item.value if isinstance(item, TextSearchScope) else item
+        for item in scope or [entity_type]
+    ]
+    if unknown := set(entity_types) - set(allowed):
+        raise BadRequestException(
+            f"Unknown textSearchScope for {entity_type}s: {sorted(unknown)}"
+            f" (use {', '.join(allowed)})"
+        )
+
+    cte = await build_search_cte(
+        user, project_name, text, entity_types=entity_types, limit=None
+    )
+    if not cte:
+        cte = f"SELECT NULL::uuid AS {entity_type}_id WHERE FALSE"
+    return (
+        f"text_search_hits AS ({cte})",
+        f"{entity_type}s.id IN (SELECT {entity_type}_id FROM text_search_hits)",
+    )
