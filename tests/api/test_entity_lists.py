@@ -379,3 +379,97 @@ def test_unchanged_items_are_not_updated(lists: ListFixture):
     assert after[ids["a"]] != before[ids["a"]]
     assert after[ids["b"]] == before[ids["b"]]
     assert after[ids["c"]] == before[ids["c"]]
+
+
+#
+# Featured versions
+#
+
+
+class FeaturedVersions:
+    """Products with versions where hero, latest done and latest differ.
+
+    p1: v1 done, v2 done, v3 not done, hero of v1
+    p2: v1, v2 not done, no hero
+    p3: v1 done, hero of v1
+    p4: created as v3 done, v2, v1 done (latest is the highest number)
+    """
+
+    def __init__(self, lists: ListFixture):
+        project = lists.project
+        statuses = lists.api.get(f"/api/projects/{project.name}").json()["statuses"]
+        done = next(s["name"] for s in statuses if s.get("state") == "done")
+        not_done = next(s["name"] for s in statuses if s.get("state") != "done")
+        layout = {
+            "p1": [(1, done), (2, done), (3, not_done), (-1, done)],
+            "p2": [(1, not_done), (2, not_done)],
+            "p3": [(1, done), (-1, done)],
+            "p4": [(3, done), (2, not_done), (1, done)],
+        }
+        self.product_ids: list[str] = []
+        self.versions: dict[str, str] = {}
+        for product, versions in layout.items():
+            product_id = project.create(
+                "product",
+                name=f"featured_{product}",
+                folderId=lists.folders["a"],
+                productType="render",
+            )
+            self.product_ids.append(product_id)
+            for version, status in versions:
+                self.versions[f"{product}v{version}"] = project.create(
+                    "version", productId=product_id, version=version, status=status
+                )
+        self.list_id = lists.create_list(
+            "version", [(new_id(), id, {}) for id in self.versions.values()]
+        )
+
+
+@pytest.fixture(scope="module")
+def featured(lists: ListFixture) -> FeaturedVersions:
+    return FeaturedVersions(lists)
+
+
+@pytest.mark.parametrize(
+    "flags, expected",
+    [
+        (["latest"], ["p1v3", "p2v2", "p3v1", "p4v3"]),
+        (["latestDone"], ["p1v2", "p3v1", "p4v3"]),
+        (["hero"], ["p1v1", "p3v1"]),
+        (["latestDone", "latest"], ["p1v2", "p2v2", "p3v1", "p4v3"]),
+        (["hero", "latestDone", "latest"], ["p1v1", "p2v2", "p3v1", "p4v3"]),
+        (["latest", "hero"], ["p1v3", "p2v2", "p3v1", "p4v3"]),
+        ([], []),
+    ],
+)
+def test_featured_versions(
+    graphql: GraphQL,
+    lists: ListFixture,
+    featured: FeaturedVersions,
+    flags: list[str],
+    expected: list[str],
+):
+    """List items and the versions query pick the same featured versions."""
+    data = graphql(
+        f'{{ project(name: "{lists.project.name}") {{ '
+        f'entityList(id: "{featured.list_id}") {{ '
+        f"items(featuredOnly: {json.dumps(flags)}) {{ edges {{ entityId }} }} }} "
+        f"versions(productIds: {json.dumps(featured.product_ids)}, "
+        f"featuredOnly: {json.dumps(flags)}) {{ edges {{ node {{ id }} }} }} }} }}"
+    )
+    project = data["project"]
+    from_list = {e["entityId"] for e in project["entityList"]["items"]["edges"]}
+    from_versions = {e["node"]["id"] for e in project["versions"]["edges"]}
+    assert from_list == from_versions == {featured.versions[v] for v in expected}
+
+
+def test_featured_versions_need_a_version_list(lists: ListFixture):
+    query = (
+        f'{{ project(name: "{lists.project.name}") {{ '
+        f'entityList(id: "{lists.list_id}") {{ '
+        'items(featuredOnly: ["latest"]) { edges { entityId } } } } }'
+    )
+    response = lists.api.post("/graphql", json={"query": query})
+    assert response.status_code == 200, response.text
+    errors = [e["message"] for e in response.json().get("errors") or []]
+    assert errors == ["featuredOnly is supported for version lists"]

@@ -50,6 +50,11 @@ from .common import (
     build_search_conditions,
     build_text_search,
 )
+from .featured_versions import (
+    done_statuses_cte,
+    featured_version_id,
+    featured_version_joins,
+)
 from .field_stats import (
     MetricTargetInput,
     generate_field_stats,
@@ -190,28 +195,6 @@ def available_joins(project_name: str) -> dict[str, str]:
                 LIMIT 1
             ) rv ON true
             """,
-        "lv": f"""
-            LEFT JOIN LATERAL (
-                SELECT id
-                FROM project_{project_name}.versions lv_inner
-                WHERE lv_inner.product_id = versions.product_id
-                AND lv_inner.version >= 0
-                ORDER BY lv_inner.version DESC
-                LIMIT 1
-            ) lv ON true
-            """,
-        # Depends on the done_statuses CTE
-        "ldv": f"""
-            LEFT JOIN LATERAL (
-                SELECT v.id
-                FROM project_{project_name}.versions v
-                WHERE v.product_id = versions.product_id
-                AND v.version >= 0
-                AND v.status IN (SELECT name FROM done_statuses)
-                ORDER BY v.version DESC
-                LIMIT 1
-            ) ldv ON true
-            """,
         "hv": f"""
             LEFT JOIN LATERAL (
                 SELECT
@@ -224,6 +207,7 @@ def available_joins(project_name: str) -> dict[str, str]:
                 LIMIT 1
             ) hv ON true
             """,
+        **featured_version_joins(project_name, "versions"),
     }
 
 
@@ -570,14 +554,7 @@ async def get_versions(
         or hero_or_latest_only
         or featured_only
     ):
-        sql_cte.append(
-            f"""
-            done_statuses AS MATERIALIZED (
-                SELECT name from project_{project_name}.statuses
-                WHERE data->>'state' = 'done'
-            )
-            """
-        )
+        sql_cte.append(done_statuses_cte(project_name))
 
         joins.for_output("lv", "ldv", "hv")
 
@@ -621,25 +598,9 @@ async def get_versions(
         if not featured_only:
             return VersionsConnection()
 
-        coalesce_args = []
-        for flag in featured_only:
-            if flag == "hero":
-                joins.for_filter("hv")
-                coalesce_args.append("hv.id")
-            elif flag == "latestDone":
-                joins.for_filter("ldv")
-                coalesce_args.append("ldv.id")
-            elif flag == "latest":
-                joins.for_filter("lv")
-                coalesce_args.append("lv.id")
-            else:
-                raise BadRequestException(
-                    "Invalid featuredOnly value: "
-                    f"'{flag}'. Must be one of 'hero', 'latestDone', 'latest'."
-                )
-
-        # versions.id must equal whichever candidate wins by flag priority order
-        sql_conditions.append(f"versions.id = COALESCE({', '.join(coalesce_args)})")
+        aliases, featured_id = featured_version_id(featured_only)
+        joins.for_filter(*aliases)
+        sql_conditions.append(f"versions.id = {featured_id}")
 
     #
     # Filtering by links
