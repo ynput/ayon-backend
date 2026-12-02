@@ -11,6 +11,7 @@ from ayon_server.graphql.resolvers.common import (
     ARGFirst,
     ARGIds,
     ARGLast,
+    FieldInfo,
     argdesc,
     resolve,
 )
@@ -129,10 +130,27 @@ async def get_events(
         event_history = event_history or 7
         sql_conditions.append(f"updated_at > NOW() - INTERVAL '{event_history} days'")
 
-    # TODO: select data only when needed
+    columns = [
+        "id",
+        "hash",
+        "topic",
+        "project_name",
+        "user_name",
+        "sender",
+        "depends_on",
+        "status",
+        "retries",
+        "description",
+        "summary",
+        "created_at",
+        "updated_at",
+    ]
+    # Payloads can be large: loading them for every event blocks the server
+    if FieldInfo(info).any_endswith("payload"):
+        columns.append("payload")
 
     query = f"""
-        SELECT {cursor}, * FROM public.events
+        SELECT {cursor}, {", ".join(columns)} FROM public.events
         {SQLTool.conditions(sql_conditions)}
         {ordering}
     """
