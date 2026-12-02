@@ -172,6 +172,41 @@ async def _repaired_values_are_reindexed() -> None:
         raise Rollback()
 
 
+async def _backfill_pending() -> None:
+    from ayon_server.entity_search.indexer import BACKFILL_FLAG, backfill_pending
+
+    async with Postgres.transaction():
+        await _create_project()
+        # The migration creating the table flags the project
+        await Postgres.execute(
+            "INSERT INTO public.projects (name, code) VALUES ($1, 'tes')", PROJECT
+        )
+        await Postgres.execute("DROP TABLE entity_search")
+        with open("schemas/migrations/00000017.sql") as f:
+            await Postgres.execute(f.read())
+        await Postgres.set_project_schema(PROJECT)
+        row = await Postgres.fetchrow(
+            "SELECT data FROM public.projects WHERE name = $1", PROJECT
+        )
+        assert row["data"] == {BACKFILL_FLAG: True}
+
+        key = f"entity-search:backfill:{PROJECT}"
+        lock = "SELECT pg_advisory_lock(hashtextextended($1, 0))"
+        unlock = "SELECT pg_advisory_unlock(hashtextextended($1, 0))"
+        # Another process (replica) holds the lock: skipped. A connection
+        # without context: acquire() would make backfill_pending reuse it
+        other = await Postgres._pool_acquire()
+        try:
+            await other.execute(lock, key)
+            assert await backfill_pending(PROJECT) is None
+        finally:
+            await other.execute(unlock, key)
+            await Postgres.pool.release(other)  # type: ignore[union-attr]
+        assert (await backfill_pending(PROJECT) or {}).get("version") == 2
+        assert await backfill_pending(PROJECT) is None  # the flag is cleared
+        raise Rollback()
+
+
 def _async_value(value):
     async def get(*args, **kwargs):
         return value
@@ -181,6 +216,10 @@ def _async_value(value):
 
 def test_sweep_follows_changes(run, monkeypatch) -> None:
     _rolled_back(run, _sweep_follows_changes(monkeypatch))
+
+
+def test_backfill_pending(run) -> None:
+    _rolled_back(run, _backfill_pending())
 
 
 def test_repaired_values_are_reindexed(run) -> None:

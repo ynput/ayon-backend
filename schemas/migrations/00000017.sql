@@ -2,7 +2,9 @@
 -- Add the entity_search table (project-wide text search) to all project schemas
 --
 -- The table starts empty, so its indexes are cheap to create.
--- The IndexEntitySearch maintenance task fills it.
+-- The search indexer fills it at server start: the projects whose table is
+-- created here (also by an import, which runs the migrations again) are
+-- flagged with data.entitySearchBackfill.
 --
 
 CREATE EXTENSION IF NOT EXISTS unaccent SCHEMA public;
@@ -54,6 +56,11 @@ BEGIN
               WHERE version_id IS NOT NULL;
           CREATE INDEX IF NOT EXISTS entity_search_activity_idx ON entity_search(activity_id)
               WHERE activity_id IS NOT NULL;
+
+          -- Schema names are unquoted, so lowercase
+          UPDATE public.projects
+          SET data = data || '{"entitySearchBackfill": true}'::jsonb
+          WHERE 'project_' || lower(name) = rec.project_schema;
 
         EXCEPTION
           WHEN OTHERS THEN

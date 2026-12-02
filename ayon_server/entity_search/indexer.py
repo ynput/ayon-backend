@@ -17,6 +17,7 @@ indexed again, in the same statement.
 __all__ = [
     "ENTITY_TYPES",
     "backfill",
+    "backfill_pending",
     "index_entities",
     "indexed_attributes",
     "mark_attributes_outdated",
@@ -27,6 +28,8 @@ from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 
 ENTITY_TYPES = ["folder", "task", "product", "version", "comment"]  # parents first
+# Set in projects.data by the migration creating the table (see backfill_pending)
+BACKFILL_FLAG = "entitySearchBackfill"
 
 #
 # Expressions building the documents
@@ -349,6 +352,39 @@ async def backfill(project_name: str, *, batch_size: int = 10000) -> dict[str, i
         )
         for entity_type in ENTITY_TYPES
     }
+
+
+async def backfill_pending(project_name: str) -> dict[str, int] | None:
+    """Backfill the project if the migration flagged it, then clear the flag.
+
+    One process does it, the others skip the project: the session lock is
+    held by the connection, which the batch transactions reuse.
+    Returns None when skipped.
+    """
+    key = f"entity-search:backfill:{project_name}"
+    async with Postgres.acquire() as conn:
+        if not await conn.fetchval(
+            "SELECT pg_try_advisory_lock(hashtextextended($1, 0))", key
+        ):
+            return None
+        try:
+            # Checked again under the lock: another process may have finished
+            if not await conn.fetchval(
+                f"SELECT data ? '{BACKFILL_FLAG}' FROM public.projects WHERE name = $1",
+                project_name,
+            ):
+                return None
+            counts = await backfill(project_name)
+            await conn.execute(
+                f"UPDATE public.projects SET data = data - '{BACKFILL_FLAG}'"
+                " WHERE name = $1",
+                project_name,
+            )
+            return counts
+        finally:
+            await conn.execute(
+                "SELECT pg_advisory_unlock(hashtextextended($1, 0))", key
+            )
 
 
 async def mark_attributes_outdated(before: dict[str, list[str]]) -> None:
