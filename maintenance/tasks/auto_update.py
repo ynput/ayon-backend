@@ -1,4 +1,5 @@
 import asyncio
+import sys
 import time
 
 from ayon_server.addons import AddonLibrary
@@ -187,7 +188,14 @@ class AutoUpdate(StudioMaintenanceTask):
         except Exception as e:
             logger.debug(f"Failed to get addon updates: {e}")
             return
+
         if not updates:
+            return
+
+        for update in updates:
+            logger.debug(f"Addon update available: {update.name} {update.version}")
+
+        if "--dry-run" in sys.argv:
             return
 
         # Only versions loaded by every replica go to production
