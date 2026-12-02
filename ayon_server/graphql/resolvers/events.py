@@ -62,9 +62,10 @@ async def get_events(
         if not topics:
             return EventsConnection()
         topics = validate_topic_list(topics)
-        sql_conditions.append(
-            f"topic LIKE ANY(array[{SQLTool.array(topics, nobraces=True)}])"
-        )
+        # Not LIKE ANY: Postgres uses the btree index for a topic
+        # without wildcards only when it is a separate condition
+        topic_conds = [f"topic LIKE '{topic}'" for topic in topics]
+        sql_conditions.append(f"({' OR '.join(topic_conds)})")
     elif not includeLogs:
         sql_conditions.append("NOT topic LIKE 'log.%'")
 

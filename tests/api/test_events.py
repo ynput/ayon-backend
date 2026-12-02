@@ -80,3 +80,20 @@ def test_event_payload_when_requested(
     key = "body" if "body:" in selection else "payload"
     assert json.loads(with_payload[key]) == PAYLOAD
     assert without_payload[key] is None
+
+
+@pytest.mark.parametrize(
+    "topics",
+    [["apitest.events"], ["apitest.*"], ["apitest.events", "apitest.other"]],
+)
+def test_events_by_topic(
+    graphql: GraphQL, event_ids: tuple[str, str], topics: list[str]
+) -> None:
+    """Events are found by exact topics and wildcards, other filters still apply."""
+    nodes = "edges { node { id } }"
+    query = f"{{ events(topics: {json.dumps(topics)}, last: 10) {{ {nodes} }} }}"
+    found = {edge["node"]["id"] for edge in graphql(query)["events"]["edges"]}
+    assert set(event_ids) <= found
+
+    query = query.replace(", last:", ', users: ["apitest_nobody"], last:')
+    assert not graphql(query)["events"]["edges"]
