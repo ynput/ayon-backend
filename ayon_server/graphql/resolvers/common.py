@@ -134,6 +134,16 @@ ARGVisibility = Annotated[
 ]
 
 
+def is_included(selection: Any) -> bool:
+    """Whether the @include and @skip directives of the selection keep it."""
+    directives = getattr(selection, "directives", None) or {}
+    if "skip" in directives and directives["skip"].get("if"):
+        return False
+    if "include" in directives and not directives["include"].get("if"):
+        return False
+    return True
+
+
 class FieldInfo:
     """Info object parser.
 
@@ -158,6 +168,8 @@ class FieldInfo:
             name: str | None = None,
         ) -> Generator[str]:
             for field in fields:
+                if not is_included(field):
+                    continue
                 if hasattr(field, "name"):
                     fname = name + "." + field.name if name else field.name
                     yield fname
