@@ -1,5 +1,8 @@
+from warnings import deprecated
+
 from ayon_server.activities.create_activity import create_activity
 from ayon_server.activities.watchers.set_watchers import ensure_watching
+from ayon_server.deprecations import AyonDeprecationWarning
 from ayon_server.entities import UserEntity, VersionEntity
 from ayon_server.events import EventStream
 from ayon_server.files import Storages, create_project_file_record
@@ -10,6 +13,14 @@ from ayon_server.helpers.preview import obtain_file_preview
 from ayon_server.logging import log_traceback
 from ayon_server.reviewables.models import ReviewableAuthor, ReviewableModel
 from ayon_server.utils.hashing import create_uuid
+
+
+@deprecated(
+    "check_valid_mime is a no-op: reviewables accept any file type",
+    category=AyonDeprecationWarning,
+)
+def check_valid_mime(content_type: str) -> None:
+    """Deprecated no-op, kept for addons that still import it."""
 
 
 async def create_reviewable(
