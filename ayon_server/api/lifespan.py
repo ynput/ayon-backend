@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import gc
 import os
 import traceback
 from contextlib import asynccontextmanager
@@ -365,6 +366,13 @@ async def _startup(app: "FastAPI") -> None:
         await load_new_addon_versions(app)
 
         logger.trace(f"{len(app.routes)} routes registered")
+
+        # Addons, models and schemas stay loaded for the life of the process.
+        # Frozen, they are skipped by the full garbage collections, which
+        # otherwise scan them all and block every request meanwhile.
+        gc.collect()
+        gc.freeze()
+
         logger.info("Server is now ready to connect")
         app.state.ready = True
         set_ready(True)
