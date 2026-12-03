@@ -6,23 +6,28 @@ INDEXES = {
     "folder_attrib_idx": "folders USING gin(attrib);",
     "folder_type_idx": "folders(folder_type);",
     "folder_status_idx": "folders(status);",
+    "folder_thumbnail_idx": "folders(thumbnail_id);",
     "hierarchy_path_idx": "hierarchy(path);",
     "exported_attributes_path_idx": "exported_attributes USING gin(path public.gin_trgm_ops);",  # noqa: E501
     "task_type_idx": "tasks(task_type);",
     "task_status_idx": "tasks(status);",
     "task_assignees_idx": "tasks USING gin(assignees);",
     "task_attrib_idx": "tasks USING gin(attrib);",
+    "task_thumbnail_idx": "tasks(thumbnail_id);",
     "product_status_idx": "products(status);",
     "product_attrib_idx": "products USING gin(attrib);",
     "version_task_id_idx": "versions(task_id);",
     "version_status_idx": "versions(status);",
     "version_parent_version_idx": "versions(product_id, version DESC);",
     "version_attrib_idx": "versions USING gin(attrib);",
+    "version_thumbnail_idx": "versions(thumbnail_id);",
     "version_product_corder_idx": "versions(product_id, creation_order DESC) WHERE version >= 0;",  # noqa: E501
     "version_product_status_corder_idx": "versions(product_id, status, creation_order DESC) WHERE version >= 0;",  # noqa: E501
     "version_product_status_version_idx": "versions(product_id, status, version DESC) WHERE version >= 0;",  # noqa: E501
     "representation_status_idx": "representations(status);",
     "representation_attrib_idx": "representations USING gin(attrib);",
+    "workfile_parent_idx": "workfiles(task_id);",
+    "workfile_thumbnail_idx": "workfiles(thumbnail_id);",
     "activity_origin_desc_idx": "activity_references (entity_type, entity_id, created_at DESC) WHERE reference_type = 'origin';",  # noqa: E501
     "activity_author_idx": "activities((data->>'author'));",  # noqa: E501
     "activity_watcher_idx": "activities((data->>'watcher')) WHERE activity_type = 'watch';",  # noqa: E501
@@ -45,6 +50,7 @@ class AddMissingProjectIndexes(ProjectMaintenanceTask):
                 'versions',
                 'products',
                 'representations',
+                'workfiles',
                 'hierarchy',
                 'exported_attributes',
                 'activities',
