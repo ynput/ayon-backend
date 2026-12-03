@@ -43,7 +43,7 @@ class AddMissingProjectIndexes(ProjectMaintenanceTask):
 
         query = """
             SELECT indexname FROM pg_indexes
-            WHERE schemaname ILIKE $1
+            WHERE schemaname = $1
             AND tablename IN (
                 'folders',
                 'tasks',
@@ -57,7 +57,8 @@ class AddMissingProjectIndexes(ProjectMaintenanceTask):
                 'activity_references'
             );
         """
-        result = await Postgres.fetch(query, f"project_{project_name}")
+        # Project schemas are created unquoted, so Postgres stores the name lowercase
+        result = await Postgres.fetch(query, f"project_{project_name.lower()}")
 
         existing_indexes = {row["indexname"] for row in result}
 
