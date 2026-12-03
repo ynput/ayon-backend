@@ -235,15 +235,18 @@ async def folder_subtree_condition(
 ) -> str:
     """Condition matching rows in the given folders or below them by path.
 
-    `path_column` is the folder path of the row (hierarchy or exported
-    attributes). The paths are inlined as constants, so postgres estimates
+    `path_column` is the `exported_attributes.path` of the folder of the row.
+    The paths are read from the same table: it is rebuilt after the hierarchy
+    when folders move. They are inlined as constants, so postgres estimates
     their selectivity from the column statistics. A recursive CTE of the
     child folders has no statistics (200 rows assumed): with a LIMIT,
     the planner then rescans all of them for every row.
     """
     rows = await Postgres.fetch(
-        f"SELECT path FROM project_{project_name}.hierarchy WHERE id = ANY($1)",
-        folder_ids,
+        f"""
+        SELECT path FROM project_{project_name}.exported_attributes
+        WHERE folder_id IN {SQLTool.id_array(folder_ids)}
+        """
     )
     if not rows:
         return "FALSE"

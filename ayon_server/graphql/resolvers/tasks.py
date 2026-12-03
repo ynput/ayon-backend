@@ -263,9 +263,7 @@ async def get_tasks(
         if include_folder_children:
             use_folder_query = True
             sql_conditions.append(
-                await folder_subtree_condition(
-                    project_name, folder_ids, "hierarchy.path"
-                )
+                await folder_subtree_condition(project_name, folder_ids, "f_ex.path")
             )
 
         else:
