@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Annotated
 
 from ayon_server.activities.activity_categories import ActivityCategories
-from ayon_server.activities.notification_delivery import get_inbox_importance
+from ayon_server.activities.inbox import inbox_importance_condition
 from ayon_server.entities import ProjectEntity
 from ayon_server.graphql.connections import ActivitiesConnection
 from ayon_server.graphql.edges import ActivityEdge
@@ -359,9 +359,7 @@ async def get_activities(
 
     if important is not None:
         # the same split as the inbox of the user shows
-        sql_conditions.append(
-            await get_inbox_importance(user.name, important=important)
-        )
+        sql_conditions.append(inbox_importance_condition(important=important))
 
     #
     # Pagination

@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from ayon_server.activities.notification_delivery import get_inbox_importance
+from ayon_server.activities.inbox import inbox_importance_condition
 from ayon_server.api.dependencies import CurrentUser
 from ayon_server.helpers.project_list import normalize_project_name
 from ayon_server.lib.postgres import Postgres
@@ -93,8 +93,8 @@ async def manage_inbox_item(user: CurrentUser, request: ManageInboxItemRequest) 
 
         if request.item_filter.important is not None:
             # the same split as the inbox query shows
-            importance = await get_inbox_importance(
-                user.name, important=request.item_filter.important
+            importance = inbox_importance_condition(
+                important=request.item_filter.important
             )
             filter_conditions.append(
                 "id IN ("
