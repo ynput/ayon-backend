@@ -82,7 +82,7 @@ class SystemMetrics:
             FROM
                 public.projects
             RIGHT JOIN pg_namespace
-                ON pg_namespace.nspname ILIKE 'project_' || projects.name
+                ON pg_namespace.nspname = 'project_' || lower(projects.name)
             LEFT JOIN pg_class ON pg_class.relnamespace = pg_namespace.oid
             WHERE pg_namespace.nspname NOT IN ('pg_catalog', 'information_schema')
             GROUP BY projects.name, nspname
