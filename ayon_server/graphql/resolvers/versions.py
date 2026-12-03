@@ -17,8 +17,8 @@ from ayon_server.graphql.resolvers.common import (
     ColumnMetadata,
     FieldInfo,
     argdesc,
-    create_child_folder_ctes,
     create_folder_access_list,
+    folder_subtree_condition,
     get_folder_fields_block,
     get_has_links_conds,
     get_product_fields_block,
@@ -130,11 +130,6 @@ def available_joins(project_name: str) -> dict[str, str]:
         "tasks": f"""
             LEFT JOIN project_{project_name}.tasks AS tasks
             ON tasks.id = versions.task_id
-            """,
-        # Descendants of folder_ids, resolved by create_child_folder_ctes
-        "cfi": """
-            INNER JOIN child_folder_ids AS cfi
-            ON cfi.id = products.folder_id
             """,
         "gav": """
             INNER JOIN guest_accessible_versions AS gav
@@ -532,9 +527,12 @@ async def get_versions(
             return VersionsConnection()
 
         if include_folder_children:
-            sql_cte.extend(create_child_folder_ctes(project_name, folder_ids))
-            # The join itself is the filter
-            joins.for_filter("cfi")
+            joins.for_filter("folder_ex")
+            sql_conditions.append(
+                await folder_subtree_condition(
+                    project_name, folder_ids, "folder_ex.path"
+                )
+            )
 
         else:
             sql_conditions.append(
@@ -988,10 +986,7 @@ async def get_versions(
 
     if sql_cte:
         cte = ", ".join(sql_cte)
-        # RECURSIVE (harmless for the non-recursive CTEs here) is required
-        # when folder_ids+includeFolderChildren adds create_child_folder_ctes'
-        # self-referencing CTE.
-        cte = f"WITH RECURSIVE {cte}"
+        cte = f"WITH {cte}"
     else:
         cte = ""
 

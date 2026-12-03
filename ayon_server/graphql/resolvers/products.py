@@ -17,8 +17,8 @@ from ayon_server.graphql.resolvers.common import (
     ColumnMetadata,
     FieldInfo,
     argdesc,
-    create_child_folder_ctes,
     create_folder_access_list,
+    folder_subtree_condition,
     get_folder_fields_block,
     get_has_links_conds,
     resolve,
@@ -225,9 +225,10 @@ async def get_products(
             return ProductsConnection()
         if include_folder_children:
             use_folder_query = True
-            sql_cte.extend(create_child_folder_ctes(project_name, folder_ids))
             sql_conditions.append(
-                "products.folder_id IN (SELECT id FROM child_folder_ids)"
+                await folder_subtree_condition(
+                    project_name, folder_ids, "folder_ex.path"
+                )
             )
         else:
             sql_conditions.append(
@@ -752,10 +753,7 @@ async def get_products(
 
     if sql_cte:
         cte = ", ".join(sql_cte)
-        # RECURSIVE (harmless for the non-recursive CTEs here) is required
-        # when folder_ids+includeFolderChildren adds create_child_folder_ctes'
-        # self-referencing CTE.
-        cte = f"WITH RECURSIVE {cte}"
+        cte = f"WITH {cte}"
     else:
         cte = ""
 
