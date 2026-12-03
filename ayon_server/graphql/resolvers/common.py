@@ -241,6 +241,7 @@ async def folder_subtree_condition(
     their selectivity from the column statistics. A recursive CTE of the
     child folders has no statistics (200 rows assumed): with a LIMIT,
     the planner then rescans all of them for every row.
+    Folders below another requested folder are already matched by it.
     """
     rows = await Postgres.fetch(
         f"""
@@ -250,9 +251,14 @@ async def folder_subtree_condition(
     )
     if not rows:
         return "FALSE"
+    roots: set[str] = set()
+    for path in sorted(row["path"] for row in rows):
+        parts = path.split("/")
+        if not any("/".join(parts[:i]) in roots for i in range(1, len(parts) + 1)):
+            roots.add(path)
     conds = []
-    for row in rows:
-        path = row["path"].replace("'", "''")
+    for path in sorted(roots):
+        path = path.replace("'", "''")
         conds.append(f"{path_column} = '{path}'")
         conds.append(f"starts_with({path_column}, '{path}/')")
     return f"({' OR '.join(conds)})"
