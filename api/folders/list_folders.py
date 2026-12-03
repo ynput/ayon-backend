@@ -138,15 +138,19 @@ class FolderListLoader:
     async def get_cached_response(self, project_name: str, attrib: bool) -> bytes:
         """Return the gzipped response listing all folders, as cached."""
         ns = FOLDER_LIST_NS if attrib else FOLDER_LIST_NO_ATTRIB_NS
-        if (data := await Redis.get(ns, project_name)) is None:
-            folder_list = await self.get_folder_list(project_name)
-            if not attrib:
-                folder_list = [
-                    {k: v for k, v in folder.items() if k not in NO_ATTRIB_KEYS}
-                    for folder in folder_list
-                ]
-            data = await compress_folder_list(folder_list)
-        return data
+        if (data := await Redis.get(ns, project_name)) is not None:
+            return data
+        # concurrent requests share one rebuild, which caches the response
+        folder_list = await self.get_folder_list(project_name)
+        if (data := await Redis.get(ns, project_name)) is not None:
+            return data
+        # invalidated during the rebuild, so it was not cached
+        if not attrib:
+            folder_list = [
+                {k: v for k, v in folder.items() if k not in NO_ATTRIB_KEYS}
+                for folder in folder_list
+            ]
+        return await compress_folder_list(folder_list)
 
     async def build_response(
         self,

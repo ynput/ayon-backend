@@ -153,15 +153,10 @@ async def rebuild_hierarchy_cache(project_name: str) -> list[dict[str, Any]]:
         {k: v for k, v in folder.items() if k not in NO_ATTRIB_KEYS}
         for folder in result
     ]
-    await Redis.set(
-        FOLDER_LIST_NS, project_name, await compress_folder_list(result), 3600
-    )
-    await Redis.set(
-        FOLDER_LIST_NO_ATTRIB_NS,
-        project_name,
-        await compress_folder_list(no_attrib),
-        3600,
-    )
+    data = await compress_folder_list(result)
+    no_attrib_data = await compress_folder_list(no_attrib)
+    await Redis.set(FOLDER_LIST_NS, project_name, data, 3600)
+    await Redis.set(FOLDER_LIST_NO_ATTRIB_NS, project_name, no_attrib_data, 3600)
     # invalidated while we were reading: what we just wrote may be stale
     if await Redis.get("project-folders-gen", project_name) != generation:
         await Redis.delete(FOLDER_LIST_NS, project_name)
