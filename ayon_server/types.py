@@ -21,6 +21,7 @@ from ayon_server.utils import camelize  # backwards compatibility
 #
 
 Platform = Literal["windows", "linux", "darwin"]
+ClientType = Literal["web", "desktop"]
 SimpleValue = str | int | float | bool
 
 AccessType = Literal[
@@ -68,7 +69,7 @@ VisibilityOptions = Literal[
 # Common regexes
 #
 
-ENTITY_ID_REGEX = r"^[0-f]{32}$"
+ENTITY_ID_REGEX = r"^[0-9a-f]{32}$"
 ENTITY_ID_EXAMPLE = "c10d5bc73dcab7da4cba0f3e0b3c0aea"
 TOPIC_REGEX = r"^[a-zA-Z][a-zA-Z0-9_\.\*]{2,64}$"
 

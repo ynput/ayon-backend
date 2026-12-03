@@ -374,6 +374,7 @@ async def get_activities(
         after,
         last,
         before,
+        skippable=True,
     )
     sql_conditions.append(paging_conds)
 
@@ -411,4 +412,5 @@ async def get_activities(
         last=last,
         context=info.context,
         order_by=order_by,
+        skippable=True,
     )

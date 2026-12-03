@@ -18,7 +18,7 @@ from fastapi import Body, Query, Request
 from ayon_server.activities import create_activity
 from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.activities.utils import MAX_BODY_LENGTH
-from ayon_server.api.dependencies import CurrentUser
+from ayon_server.api.dependencies import CurrentUser, dep_no_delegated_access
 from ayon_server.entities import FolderEntity, ProjectEntity, TaskEntity, UserEntity
 from ayon_server.entity_lists import EntityList
 from ayon_server.entity_lists.models import EntityListItemModel
@@ -42,7 +42,7 @@ from ayon_server.operations.project_level import (
     ProjectLevelOperations,
 )
 from ayon_server.types import ProjectLevelEntityType
-from ayon_server.utils import create_uuid
+from ayon_server.utils import EntityID, create_uuid
 
 from .common import (
     SENDER_TYPE,
@@ -157,6 +157,7 @@ async def upload_file(
 
 @router.post("/import/{import_type}")
 async def import_data(
+    request: Request,
     import_type: ImportEntityType,
     user: CurrentUser,
     file_id: str,  # pointer to file stored in Redis
@@ -170,10 +171,11 @@ async def import_data(
     ] = None,
     new_list_label: str | None = None,
     new_list_entity_type: ProjectLevelEntityType | None = None,
-    new_list_folder_id: str | None = None,
+    new_list_folder_id: Annotated[str | None, Query(**EntityID.META)] = None,
     update_listed_entities: bool = False,
     project_name: ProjectNameQuery = None,
-    folder_id: str | None = None,  # limit import to specific folder
+    # limit import to specific folder
+    folder_id: Annotated[str | None, Query(**EntityID.META)] = None,
     preview: bool = False,  # do not commit to db if True
 ) -> ImportStatus:
     """Process CSV file and import entities to the database.
@@ -211,8 +213,11 @@ async def import_data(
         ImportStatus: Summary of import results
     """
 
-    if import_type == "user" and not user.is_admin:
-        raise ForbiddenException("You must be an admin to import users")
+    if import_type == "user":
+        if not user.is_admin:
+            raise ForbiddenException("You must be an admin to import users")
+        # Same as the users API: applications cannot manage accounts
+        await dep_no_delegated_access(request)
 
     if project_name is not None:
         project_name = await normalize_project_name(project_name)
@@ -426,6 +431,7 @@ async def import_data(
                 fields,
                 column_mapping,
                 entity_type=entity_type if import_type == "hierarchy" else None,
+                preview=preview,
             )
             comment = import_entity_data.pop(COMMENT_COLUMN, None)
             comment_category = import_entity_data.pop(COMMENT_CATEGORY_COLUMN, None)
@@ -1118,6 +1124,7 @@ async def _remap_single_column(
     importable_column_by_key: dict[str, ImportableColumn] | None = None,
     value_mapping: dict[str, ColumnValueMapping] | None = None,
     fields: list[ImportableColumn] | None = None,
+    preview: bool = False,
 ) -> None:
     """Remap a single CSV column value based on its mapping.
 
@@ -1134,6 +1141,7 @@ async def _remap_single_column(
         value_mapping: Pre-built value mapping dict for this column
         fields: Available importable columns (used only if
                 importable_column_by_key is not provided)
+        preview: Validate only, do not create new items
     """
     target_column_name = column_name or mapping.target_key
     csv_column_name = mapping.source_key
@@ -1200,6 +1208,7 @@ async def _remap_single_column(
                 replacement_mapping_action,
                 enum_name=getattr(importable_column, "enum_name", None),
                 project_name=project_name,
+                preview=preview,
             )
 
         # Store the value in import_entity_data
@@ -1219,6 +1228,7 @@ async def _remap_row(
     fields: list[ImportableColumn],
     column_mapping: list[ColumnMapping],
     entity_type: str | None = None,
+    preview: bool = False,
 ) -> None:
     """Remap CSV row data to match target schema based on column mapping.
 
@@ -1230,6 +1240,7 @@ async def _remap_row(
         column_mapping: User-defined column mappings
         entity_type: Known entity type of a hierarchy row, used to read a
             combined folder/task type column without an entity type column
+        preview: Validate only, do not create new items
     """
     # Create lookup dictionaries for efficient access
     source_mapping_by_key = {mapping.source_key: mapping for mapping in column_mapping}
@@ -1290,6 +1301,7 @@ async def _remap_row(
                 column_name=column_name,
                 importable_column_by_key=importable_column_by_key,
                 value_mapping=value_mapping_by_key.get(mapping.target_key),
+                preview=preview,
             )
         except Exception as exp:
             error_msg = str(exp)
@@ -1393,6 +1405,7 @@ async def _validate_enum_value(
     replacement_action: str | None,
     enum_name: str | None = None,
     project_name: str | None = None,
+    preview: bool = False,
 ) -> None:
     """Validate that a value matches an allowed enum value.
 
@@ -1402,6 +1415,7 @@ async def _validate_enum_value(
         replacement_action: Action to take if value not found
         enum_name: The enum resolver name (for creating new items)
         project_name: The project name (for creating new items)
+        preview: Validate only, do not create new enum items
 
     Raises:
         BadRequestException: If value is not in enum and not handled by 'create' action
@@ -1429,6 +1443,10 @@ async def _validate_enum_value(
                     "Ensure the field has an associated enum resolver."
                 )
 
+            if preview:
+                # The item is created by the import itself, not by its preview
+                return
+
             # Create new enum items
             new_item = EnumItem(
                 value=value,
@@ -1439,6 +1457,8 @@ async def _validate_enum_value(
                 new_item,
                 project_name=project_name,
             )
+            # Later rows with the same value must find it, not create it again
+            enum_items.append(new_item)
             return
         if enum_name in FREE_VALUE_ENUMS:
             # Suggestions only: entities may carry values not in the anatomy

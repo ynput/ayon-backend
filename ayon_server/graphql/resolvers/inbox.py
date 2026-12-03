@@ -72,6 +72,7 @@ async def get_inbox(
         after=None,
         last=last,
         before=before,
+        skippable=True,
     )
 
     sql_conditions.append(paging_conds)
@@ -116,6 +117,7 @@ async def get_inbox(
         last=last,
         order_by=order_by,
         context=info.context,
+        skippable=True,
     )
     # end_time = time.monotonic()
     return res

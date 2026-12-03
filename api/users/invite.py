@@ -4,7 +4,11 @@ from typing import Annotated
 
 from fastapi import Request
 
-from ayon_server.api.dependencies import CurrentUser, UserName
+from ayon_server.api.dependencies import (
+    CurrentUser,
+    NoDelegatedAccess,
+    UserName,
+)
 from ayon_server.auth.models import LoginResponseModel
 from ayon_server.auth.session import Session
 from ayon_server.config.serverconfig import get_server_config
@@ -29,7 +33,7 @@ class InviteUserRequest(OPModel):
     ] = None
 
 
-@router.post("/{user_name}/invite")
+@router.post("/{user_name}/invite", dependencies=[NoDelegatedAccess])
 async def invite_user(
     current_user: CurrentUser,
     user_name: UserName,
@@ -76,12 +80,19 @@ async def invite_user(
         tplvars,
         base_url=server_url,
     )
+    text = await template.render_template(
+        "user_invite.jinja",
+        tplvars,
+        base_url=server_url,
+        plain=True,
+    )
 
     subject = f"You have been invited to join {studio_name} Ayon server"
 
     await user.save()
     await user.send_mail(
         subject=subject,
+        text=text,
         html=body,
     )
     logger.info(f"Sent invitation email to {user.attrib.email}")
