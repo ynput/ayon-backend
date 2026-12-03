@@ -148,14 +148,16 @@ def validate_user_name_list(names: Iterable[str]) -> list[str]:
 
 
 def validate_topic_list(topics: Iterable[str]) -> list[str]:
-    """Validate list of topics."""
+    """Validate list of topics and turn them into LIKE patterns."""
     result = []
     for topic in topics:
         if not re.match(TOPIC_REGEX, topic):
             raise BadRequestException(
                 f"Topic '{topic}' does not match regex '{TOPIC_REGEX}'"
             )
-        result.append(topic.replace("*", "%"))
+        # Escape "_" (any character in LIKE): an exact topic can then use
+        # the btree index on topic instead of the slower trigram index
+        result.append(topic.replace("_", "\\_").replace("*", "%"))
     return result
 
 

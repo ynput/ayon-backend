@@ -11,6 +11,7 @@ from ayon_server.graphql.resolvers.common import (
     ARGFirst,
     ARGIds,
     ARGLast,
+    FieldInfo,
     argdesc,
     resolve,
 )
@@ -61,9 +62,10 @@ async def get_events(
         if not topics:
             return EventsConnection()
         topics = validate_topic_list(topics)
-        sql_conditions.append(
-            f"topic LIKE ANY(array[{SQLTool.array(topics, nobraces=True)}])"
-        )
+        # Not LIKE ANY: Postgres uses the btree index for a topic
+        # without wildcards only when it is a separate condition
+        topic_conds = [f"topic LIKE '{topic}'" for topic in topics]
+        sql_conditions.append(f"({' OR '.join(topic_conds)})")
     elif not includeLogs:
         sql_conditions.append("NOT topic LIKE 'log.%'")
 
@@ -129,10 +131,29 @@ async def get_events(
         event_history = event_history or 7
         sql_conditions.append(f"updated_at > NOW() - INTERVAL '{event_history} days'")
 
-    # TODO: select data only when needed
+    columns = [
+        "id",
+        "hash",
+        "topic",
+        "project_name",
+        "user_name",
+        "sender",
+        "depends_on",
+        "status",
+        "retries",
+        "description",
+        "summary",
+        "created_at",
+        "updated_at",
+    ]
+    # Payloads can be large: loading them for every event blocks the server
+    if FieldInfo(info).any_endswith("payload"):
+        # As text: event_from_record decodes one payload at a time,
+        # decoding all of them at once triggers full garbage collections
+        columns.append("payload::text AS payload")
 
     query = f"""
-        SELECT {cursor}, * FROM public.events
+        SELECT {cursor}, {", ".join(columns)} FROM public.events
         {SQLTool.conditions(sql_conditions)}
         {ordering}
     """
