@@ -54,11 +54,18 @@ BASE_GET_QUERY = f"""
 
     FROM project_{{project_name}}.folders as entity
 
-    INNER JOIN project_{{project_name}}.hierarchy as hierarchy
-    ON entity.id = hierarchy.id
+    -- Per-row lookups (OFFSET 0 keeps them from being flattened into joins).
+    -- The has_versions estimate is huge, so the planner would otherwise pick
+    -- joins that scan the whole table when callers add ORDER BY and LIMIT.
+    CROSS JOIN LATERAL (
+        SELECT h.path FROM project_{{project_name}}.hierarchy AS h
+        WHERE h.id = entity.id OFFSET 0
+    ) AS hierarchy
 
-    LEFT JOIN project_{{project_name}}.exported_attributes as ia
-    ON entity.parent_id = ia.folder_id
+    LEFT JOIN LATERAL (
+        SELECT e.attrib FROM project_{{project_name}}.exported_attributes AS e
+        WHERE e.folder_id = entity.parent_id OFFSET 0
+    ) AS ia ON true
 
     INNER JOIN public.projects as p
     ON p.name ILIKE '{{project_name}}'
