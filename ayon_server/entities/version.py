@@ -109,15 +109,20 @@ class VersionEntity(ProjectLevelEntity[VersionModel]):
     async def _changes_folders_with_versions(self, insert: bool) -> bool:
         """Whether saving this version changes which folders have versions.
 
-        It does when it is the first version of its product, or when it
-        moves to another product.
+        It does when it is the first version in the folder of its product,
+        or when it moves to another product.
         """
         if insert:
             res = await Postgres.fetchrow(
                 f"""
                 SELECT NOT EXISTS (
-                    SELECT 1 FROM project_{self.project_name}.versions
-                    WHERE product_id = $1
+                    SELECT 1 FROM project_{self.project_name}.products AS p
+                    INNER JOIN project_{self.project_name}.versions AS v
+                    ON v.product_id = p.id
+                    WHERE p.folder_id = (
+                        SELECT folder_id FROM project_{self.project_name}.products
+                        WHERE id = $1
+                    )
                 ) AS changes
                 """,
                 self.product_id,
