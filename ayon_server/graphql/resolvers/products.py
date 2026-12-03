@@ -224,7 +224,6 @@ async def get_products(
         if not folder_ids:
             return ProductsConnection()
         if include_folder_children:
-            use_folder_query = True
             sql_conditions.append(
                 await folder_subtree_condition(
                     project_name, folder_ids, "folder_ex.path"
