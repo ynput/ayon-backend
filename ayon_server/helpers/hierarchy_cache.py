@@ -1,3 +1,5 @@
+import asyncio
+import gzip
 import time
 from typing import Any
 
@@ -84,10 +86,25 @@ WHERE NOT starts_with(ea.path, '{AYON_INTERNAL_FOLDER_NAME}');
 """
 
 
+# The cached folder list is the gzipped response of the folder list endpoint
+# (with and without the attributes), so it can be returned as it is.
+FOLDER_LIST_NS = "project-folder-list"
+FOLDER_LIST_NO_ATTRIB_NS = "project-folder-list-noattrib"
+NO_ATTRIB_KEYS = ("attrib", "ownAttrib")
+
+
+async def compress_folder_list(folders: list[dict[str, Any]]) -> bytes:
+    """Return the folder list response body, gzipped."""
+    body = json_dumps({"folders": folders}).encode()
+    # zlib releases the GIL: other requests go on meanwhile
+    return await asyncio.to_thread(gzip.compress, body, compresslevel=1)
+
+
 async def invalidate_hierarchy_cache(project_name: str) -> None:
     """Drop the cached folder list, also one a running rebuild is about to write."""
     await Redis.incr("project-folders-gen", project_name, ttl=86400)
-    await Redis.delete("project-folders", project_name)
+    await Redis.delete(FOLDER_LIST_NS, project_name)
+    await Redis.delete(FOLDER_LIST_NO_ATTRIB_NS, project_name)
 
 
 async def rebuild_hierarchy_cache(project_name: str) -> list[dict[str, Any]]:
@@ -99,43 +116,56 @@ async def rebuild_hierarchy_cache(project_name: str) -> list[dict[str, Any]]:
     async with Postgres.transaction():
         await Postgres.set_project_schema(project_name)
         stmt = await Postgres.prepare(REBUILD_QUERY)
-        async for row in stmt.cursor():
+        async for row in stmt.cursor(prefetch=1000):
             result.append(
                 {
                     "id": row["id"],
                     "path": row["path"],
-                    "parent_id": row["parent_id"],
+                    "parentId": row["parent_id"],
                     "parents": row["path"].strip("/").split("/")[:-1],
                     "name": row["name"],
                     "label": row["label"],
-                    "folder_type": row["folder_type"],
-                    "has_tasks": row["task_count"] > 0,
-                    "task_names": row["task_names"],
+                    "folderType": row["folder_type"],
+                    "hasTasks": row["task_count"] > 0,
+                    "taskNames": row["task_names"],
                     "status": row["status"],
                     "attrib": row["all_attrib"],
                     "tags": row["tags"],
-                    "own_attrib": list(row["attrib"].keys()),
-                    "has_reviewables": row["has_reviewables"],
-                    "has_versions": row["has_versions"],
-                    "thumbnail_hash": row["thumbnail_hash"] or row["id"][-6:],
+                    "ownAttrib": list(row["attrib"].keys()),
+                    "hasReviewables": row["has_reviewables"],
+                    "hasVersions": row["has_versions"],
+                    "thumbnailHash": row["thumbnail_hash"] or row["id"][-6:],
                     "active": row["active"],
                     "visible": row["visible"],
-                    "created_at": row["created_at"],
-                    "updated_at": row["updated_at"],
-                    "created_by": row["created_by"],
-                    "updated_by": row["updated_by"],
+                    "createdAt": row["created_at"],
+                    "updatedAt": row["updated_at"],
+                    "createdBy": row["created_by"],
+                    "updatedBy": row["updated_by"],
                 }
             )
             if row["parent_id"] is not None:
                 ids_with_children.add(row["parent_id"])
 
     for folder in result:
-        folder["has_children"] = folder["id"] in ids_with_children
+        folder["hasChildren"] = folder["id"] in ids_with_children
 
-    await Redis.set("project-folders", project_name, json_dumps(result), 3600)
+    no_attrib = [
+        {k: v for k, v in folder.items() if k not in NO_ATTRIB_KEYS}
+        for folder in result
+    ]
+    await Redis.set(
+        FOLDER_LIST_NS, project_name, await compress_folder_list(result), 3600
+    )
+    await Redis.set(
+        FOLDER_LIST_NO_ATTRIB_NS,
+        project_name,
+        await compress_folder_list(no_attrib),
+        3600,
+    )
     # invalidated while we were reading: what we just wrote may be stale
     if await Redis.get("project-folders-gen", project_name) != generation:
-        await Redis.delete("project-folders", project_name)
+        await Redis.delete(FOLDER_LIST_NS, project_name)
+        await Redis.delete(FOLDER_LIST_NO_ATTRIB_NS, project_name)
     elapsed_time = time.monotonic() - start_time
     logger.trace(
         f"Rebuilt hierarchy cache for {project_name} "
