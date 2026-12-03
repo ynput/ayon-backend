@@ -228,6 +228,42 @@ async def create_folder_access_list(root, info) -> list[str] | None:
     return await folder_access_list(user, project_name)
 
 
+async def folder_subtree_condition(
+    project_name: str,
+    folder_ids: list[str],
+    path_column: str,
+) -> str:
+    """Condition matching rows in the given folders or below them by path.
+
+    `path_column` is the `exported_attributes.path` of the folder of the row.
+    The paths are read from the same table: it is rebuilt after the hierarchy
+    when folders move. They are inlined as constants, so postgres estimates
+    their selectivity from the column statistics. A recursive CTE of the
+    child folders has no statistics (200 rows assumed): with a LIMIT,
+    the planner then rescans all of them for every row.
+    Folders below another requested folder are already matched by it.
+    """
+    rows = await Postgres.fetch(
+        f"""
+        SELECT path FROM project_{project_name}.exported_attributes
+        WHERE folder_id IN {SQLTool.id_array(folder_ids)}
+        """
+    )
+    if not rows:
+        return "FALSE"
+    roots: set[str] = set()
+    for path in sorted(row["path"] for row in rows):
+        parts = path.split("/")
+        if not any("/".join(parts[:i]) in roots for i in range(1, len(parts) + 1)):
+            roots.add(path)
+    conds = []
+    for path in sorted(roots):
+        path = path.replace("'", "''")
+        conds.append(f"{path_column} = '{path}'")
+        conds.append(f"starts_with({path_column}, '{path}/')")
+    return f"({' OR '.join(conds)})"
+
+
 def create_child_folder_ctes(
     project_name: str,
     folder_ids: list[str],

@@ -20,8 +20,8 @@ from ayon_server.graphql.resolvers.common import (
     ColumnMetadata,
     FieldInfo,
     argdesc,
-    create_child_folder_ctes,
     create_folder_access_list,
+    folder_subtree_condition,
     get_folder_fields_block,
     get_has_links_conds,
     resolve,
@@ -261,13 +261,8 @@ async def get_tasks(
             return TasksConnection()
 
         if include_folder_children:
-            use_folder_query = True
-            sql_cte.extend(create_child_folder_ctes(project_name, folder_ids))
-            sql_joins.append(
-                """
-                INNER JOIN child_folder_ids AS cfi
-                ON tasks.folder_id = cfi.id
-                """
+            sql_conditions.append(
+                await folder_subtree_condition(project_name, folder_ids, "f_ex.path")
             )
 
         else:
@@ -537,10 +532,7 @@ async def get_tasks(
 
     if sql_cte:
         cte = ", ".join(sql_cte)
-        # RECURSIVE (harmless for the non-recursive CTEs here) is required
-        # when folder_ids+includeFolderChildren adds create_child_folder_ctes'
-        # self-referencing CTE.
-        cte = f"WITH RECURSIVE {cte}"
+        cte = f"WITH {cte}"
     else:
         cte = ""
 
