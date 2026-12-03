@@ -214,6 +214,8 @@ class FieldInfo:
         # this recursively searches the selected fields
 
         def _find_field(field, name: str) -> str | None:
+            if not is_included(field):
+                return None
             if field.name == name:
                 return field
             for selection in field.selections:
