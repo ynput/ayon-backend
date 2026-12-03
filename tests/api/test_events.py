@@ -97,3 +97,12 @@ def test_events_by_topic(
 
     query = query.replace(", last:", ', users: ["apitest_nobody"], last:')
     assert not graphql(query)["events"]["edges"]
+
+
+def test_events_topic_underscore_is_literal(
+    graphql: GraphQL, event_ids: tuple[str, str]
+) -> None:
+    """An underscore in a topic is not a LIKE wildcard."""
+    query = '{ events(topics: ["apitest_events"], last: 10) { edges { node { id } } } }'
+    found = {edge["node"]["id"] for edge in graphql(query)["events"]["edges"]}
+    assert not found & set(event_ids)
