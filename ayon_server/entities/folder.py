@@ -30,23 +30,6 @@ from ayon_server.types import ProjectLevelEntityType
 from ayon_server.utils import SQLTool, dict_exclude, json_dumps, json_loads
 
 BASE_GET_QUERY = """
-    WITH RECURSIVE folder_closure AS (
-        SELECT id AS ancestor_id, id AS descendant_id
-        FROM project_{project_name}.folders
-        UNION ALL
-        SELECT fc.ancestor_id, f.id AS descendant_id
-        FROM folder_closure fc
-        JOIN project_{project_name}.folders f
-        ON f.parent_id = fc.descendant_id
-    ),
-
-    folder_with_versions AS (
-        SELECT DISTINCT fc.ancestor_id
-        FROM folder_closure fc
-        JOIN project_{project_name}.products p ON p.folder_id = fc.descendant_id
-        JOIN project_{project_name}.versions v ON v.product_id = p.id
-    )
-
     SELECT
         entity.id as id,
         entity.name as name,
@@ -66,7 +49,18 @@ BASE_GET_QUERY = """
         hierarchy.path as path,
         ia.attrib AS inherited_attrib,
         p.attrib AS project_attrib,
-        (fwv.ancestor_id IS NOT NULL)::BOOLEAN AS has_versions
+        EXISTS (
+            -- the folder or any of its descendants has a version
+            WITH RECURSIVE subtree AS (
+                SELECT entity.id AS id
+                UNION ALL
+                SELECT f.id FROM project_{project_name}.folders f
+                INNER JOIN subtree s ON f.parent_id = s.id
+            )
+            SELECT 1 FROM subtree
+            INNER JOIN project_{project_name}.products pr ON pr.folder_id = subtree.id
+            INNER JOIN project_{project_name}.versions v ON v.product_id = pr.id
+        ) AS has_versions
 
     FROM project_{project_name}.folders as entity
 
@@ -75,9 +69,6 @@ BASE_GET_QUERY = """
 
     LEFT JOIN project_{project_name}.exported_attributes as ia
     ON entity.parent_id = ia.folder_id
-
-    LEFT JOIN folder_with_versions fwv
-    ON fwv.ancestor_id = entity.id
 
     INNER JOIN public.projects as p
     ON p.name ILIKE '{project_name}'
