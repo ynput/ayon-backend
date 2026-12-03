@@ -1,53 +1,103 @@
 """FieldInfo lists the fields a query selects, so resolvers only query those."""
 
-from types import SimpleNamespace
 from typing import Any
 
-from strawberry.types.nodes import SelectedField
+import pytest
+import strawberry
+from strawberry.types import Info
 
 from ayon_server.graphql.resolvers.common import FieldInfo
 
 
-def field(name: str, *selections: Any, **directives: Any) -> SelectedField:
-    return SelectedField(
-        name=name,
-        directives=directives,
-        arguments={},
-        selections=list(selections),
-    )
+@strawberry.type
+class Comment:
+    body: str
 
 
-def selected(*nodes: SelectedField) -> FieldInfo:
-    info = SimpleNamespace(
-        selected_fields=[field("versions", field("edges", field("node", *nodes)))]
-    )
-    return FieldInfo(info, ["versions.edges.node"])  # type: ignore[arg-type]
+@strawberry.type
+class Version:
+    id: str
+    latest_comments: list[Comment]
+    has_reviewables: bool
 
 
-def test_selected_fields():
-    fields = selected(field("id"), field("product", field("name")))
-    assert "id" in fields
-    assert "product.name" in fields
+selected: list[FieldInfo] = []
 
 
-def test_include_false_is_not_selected():
-    fields = selected(
-        field("id"),
-        field("latestComments", field("body"), include={"if": False}),
-    )
-    assert not fields.any_endswith("latestComments")
-    assert "latestComments.body" not in fields
+@strawberry.type
+class Query:
+    @strawberry.field
+    def version(self, info: Info) -> Version:
+        selected.append(FieldInfo(info, ["version"]))
+        return Version(id="v", latest_comments=[], has_reviewables=False)
 
 
-def test_skip_true_is_not_selected():
-    fields = selected(field("id"), field("hasReviewables", skip={"if": True}))
-    assert "hasReviewables" not in fields
+schema = strawberry.Schema(query=Query)
 
 
-def test_kept_by_directives():
-    fields = selected(
-        field("latestComments", include={"if": True}),
-        field("hasReviewables", skip={"if": False}),
-    )
-    assert "latestComments" in fields
-    assert "hasReviewables" in fields
+def fields(query: str, **variables: Any) -> FieldInfo:
+    """Run the query, return the FieldInfo of its `version` field."""
+    selected.clear()
+    result = schema.execute_sync(query, variable_values=variables)
+    assert result.errors is None, result.errors
+    (field_info,) = selected
+    return field_info
+
+
+@pytest.mark.parametrize("show", [True, False])
+def test_include(show: bool):
+    query = """
+        query Q($show: Boolean!) {
+            version { id latestComments @include(if: $show) { body } }
+        }
+    """
+    selected_fields = fields(query, show=show)
+    assert "id" in selected_fields
+    assert ("latestComments.body" in selected_fields) is show
+
+
+@pytest.mark.parametrize("skip", [True, False])
+def test_skip(skip: bool):
+    query = """
+        query Q($skip: Boolean!) {
+            version { id hasReviewables @skip(if: $skip) }
+        }
+    """
+    assert ("hasReviewables" in fields(query, skip=skip)) is not skip
+
+
+@pytest.mark.parametrize("show", [True, False])
+def test_include_in_named_fragment(show: bool):
+    query = """
+        query Q($show: Boolean!) { version { ...VersionFields } }
+        fragment VersionFields on Version {
+            id
+            latestComments @include(if: $show) { body }
+        }
+    """
+    assert fields(query, show=show).any_endswith("latestComments") is show
+
+
+@pytest.mark.parametrize("show", [True, False])
+def test_include_on_fragment(show: bool):
+    query = """
+        query Q($show: Boolean!) {
+            version {
+                id
+                ... on Version @include(if: $show) { hasReviewables }
+            }
+        }
+    """
+    assert fields(query, show=show).any_endswith("hasReviewables") is show
+
+
+def test_skipped_on_one_path_selected_on_another():
+    query = """
+        query Q {
+            version {
+                hasReviewables @skip(if: true)
+                ... on Version { hasReviewables }
+            }
+        }
+    """
+    assert fields(query).any_endswith("hasReviewables")
