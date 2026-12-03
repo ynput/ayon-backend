@@ -324,11 +324,9 @@ async def get_folders(
             """
         )
 
-    if fields.any_endswith("hasVersions"):
-        # Recursive: true when the folder or any of its descendants has a version
-        sql_columns.append(
-            f"{has_versions_sql(project_name, 'folders.id')} AS has_versions"
-        )
+    # Recursive: true when the folder or any of its descendants has a version
+    # (added around the page query below)
+    with_has_versions = fields.any_endswith("hasVersions")
 
     if fields.any_endswith("latestComments"):
         sql_columns.append(
@@ -779,14 +777,26 @@ async def get_folders(
         FROM raw_data;
         """
 
-    query = f"""
-        {cte}
-        {raw_data_start}
+    page_query = f"""
         SELECT {cursor}, {", ".join(sql_columns)}
         FROM project_{project_name}.folders AS folders
         {" ".join(sql_joins)}
         {SQLTool.conditions(sql_conditions)}
         {ordering}
+    """
+
+    if with_has_versions:
+        # Evaluated on the selected rows only, in their order. Inside the page
+        # query, its large cost estimate made the planner pick whole-table joins.
+        page_query = f"""
+        SELECT page.*, {has_versions_sql(project_name, "page.id")} AS has_versions
+        FROM ({page_query}) AS page
+        """
+
+    query = f"""
+        {cte}
+        {raw_data_start}
+        {page_query}
         {raw_data_end}
     """
     # Keep it here for debugging :)
