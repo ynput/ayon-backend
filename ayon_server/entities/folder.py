@@ -19,6 +19,7 @@ from ayon_server.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+from ayon_server.helpers.folder_queries import has_versions_sql
 from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
 from ayon_server.helpers.inherited_attributes import (
     rebuild_inherited_attributes,
@@ -29,7 +30,7 @@ from ayon_server.logging import logger
 from ayon_server.types import ProjectLevelEntityType
 from ayon_server.utils import SQLTool, dict_exclude, json_dumps, json_loads
 
-BASE_GET_QUERY = """
+BASE_GET_QUERY = f"""
     SELECT
         entity.id as id,
         entity.name as name,
@@ -49,29 +50,18 @@ BASE_GET_QUERY = """
         hierarchy.path as path,
         ia.attrib AS inherited_attrib,
         p.attrib AS project_attrib,
-        EXISTS (
-            -- the folder or any of its descendants has a version
-            WITH RECURSIVE subtree AS (
-                SELECT entity.id AS id
-                UNION ALL
-                SELECT f.id FROM project_{project_name}.folders f
-                INNER JOIN subtree s ON f.parent_id = s.id
-            )
-            SELECT 1 FROM subtree
-            INNER JOIN project_{project_name}.products pr ON pr.folder_id = subtree.id
-            INNER JOIN project_{project_name}.versions v ON v.product_id = pr.id
-        ) AS has_versions
+        {has_versions_sql("{project_name}", "entity.id")} AS has_versions
 
-    FROM project_{project_name}.folders as entity
+    FROM project_{{project_name}}.folders as entity
 
-    INNER JOIN project_{project_name}.hierarchy as hierarchy
+    INNER JOIN project_{{project_name}}.hierarchy as hierarchy
     ON entity.id = hierarchy.id
 
-    LEFT JOIN project_{project_name}.exported_attributes as ia
+    LEFT JOIN project_{{project_name}}.exported_attributes as ia
     ON entity.parent_id = ia.folder_id
 
     INNER JOIN public.projects as p
-    ON p.name ILIKE '{project_name}'
+    ON p.name ILIKE '{{project_name}}'
 """
 
 
