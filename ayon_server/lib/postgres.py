@@ -65,6 +65,9 @@ _current_project: ContextVar[str | None] = ContextVar("_current_project", defaul
 
 CommitHook = Callable[[], Awaitable[Any]]
 
+# Rows a cursor of `iterate` reads per round trip (asyncpg default: 50)
+ITERATE_PREFETCH = 1000
+
 # Hooks of the current (outermost) transaction, run after it commits
 _commit_hooks: ContextVar[list[CommitHook] | None] = ContextVar(
     "_commit_hooks", default=None
@@ -372,7 +375,7 @@ class Postgres:
             # Only then: a cursor opened outside one would need its own transaction,
             # left open on the shared connection if the caller stops iterating early.
             statement = await conn.prepare(query)
-            async for record in statement.cursor(*args):
+            async for record in statement.cursor(*args, prefetch=ITERATE_PREFETCH):
                 yield dict(record)
             return
 
@@ -386,7 +389,7 @@ class Postgres:
                     f"SET LOCAL statement_timeout = {int(timeout * 1000)}"
                 )
                 statement = await conn.prepare(query)
-                async for record in statement.cursor(*args):
+                async for record in statement.cursor(*args, prefetch=ITERATE_PREFETCH):
                     yield dict(record)
         except QueryCanceledError:
             raise ServiceUnavailableException("Database query timed out")
