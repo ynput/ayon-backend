@@ -71,7 +71,8 @@ def _pin_path(
     """
     c_field: Any = settings
     c_scope = DEFAULT_SCOPE
-    parents: list[tuple[dict[str, Any], str]] = []
+    # Branches replaced below: (overrides, key, had the key, previous value)
+    created: list[tuple[dict[str, Any], str, bool, Any]] = []
     c_overr = overrides
 
     for key in path:
@@ -87,7 +88,7 @@ def _pin_path(
         c_field = getattr(c_field, key)
         if isinstance(c_field, BaseSettingsModel) and not c_field._isGroup:
             if not isinstance(c_overr.get(key), dict):
-                parents.append((c_overr, key))
+                created.append((c_overr, key, key in c_overr, c_overr.get(key)))
                 c_overr[key] = {}
             c_overr = c_overr[key]
             continue
@@ -99,11 +100,14 @@ def _pin_path(
         # Path points to a non-group model: pin all its children
         _pin_model(c_field, c_overr, level, c_scope)
 
-    # Do not leave empty branches created above when nothing was pinned
-    for target, key in reversed(parents):
+    # When nothing was pinned, revert the branches replaced above
+    for target, key, existed, previous in reversed(created):
         if target[key]:
             break
-        del target[key]
+        if existed:
+            target[key] = previous
+        else:
+            del target[key]
 
 
 async def remove_override(

@@ -26,8 +26,13 @@ def find_studio_only_field(api: httpx.Client) -> tuple[str, str, str, str]:
                 continue
             props: dict[str, Any] = schema.get("properties", {})
             studio_only = [k for k, p in props.items() if p.get("scope") == ["studio"]]
+            # A leaf, so it is pinned whenever its own scope allows it
             in_project = [
-                k for k, p in props.items() if "project" in p.get("scope", [])
+                k
+                for k, p in props.items()
+                if "project" in p.get("scope", [])
+                and not {"$ref", "allOf", "anyOf"} & p.keys()
+                and p.get("type") != "object"
             ]
             if studio_only and in_project:
                 return addon["name"], version, studio_only[0], in_project[0]
