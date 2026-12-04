@@ -126,6 +126,68 @@ def test_task_create(project: TempProject):
     assert folder["taskNames"] == ["comp"]
 
 
+def create_product(project: TempProject, folder_id: str) -> str:
+    return project.create(
+        "product", name="modelMain", folderId=folder_id, productType="model"
+    )
+
+
+def test_version_create_and_delete(project: TempProject):
+    parent_id = create_folder(project)
+    folder_id = create_folder(project, name="sub", parentId=parent_id)
+    product_id = create_product(project, folder_id)
+    assert not folder_list(project)[folder_id]["hasVersions"]
+
+    version_id = project.create("version", productId=product_id, version=1)
+    folders = folder_list(project)
+    assert folders[folder_id]["hasVersions"]
+    assert folders[parent_id]["hasVersions"]
+
+    assert project.op("delete", "version", version_id)["success"]
+    assert not folder_list(project)[folder_id]["hasVersions"]
+
+
+def test_product_delete(project: TempProject):
+    folder_id = create_folder(project)
+    product_id = create_product(project, folder_id)
+    project.create("version", productId=product_id, version=1)
+    assert folder_list(project)[folder_id]["hasVersions"]
+
+    assert project.op("delete", "product", product_id, force=True)["success"]
+    assert not folder_list(project)[folder_id]["hasVersions"]
+
+
+def test_version_move(project: TempProject):
+    source_id = create_folder(project, name="source")
+    target_id = create_folder(project, name="target")
+    product_id = create_product(project, source_id)
+    target_product_id = create_product(project, target_id)
+    version_id = project.create("version", productId=product_id, version=1)
+    assert not folder_list(project)[target_id]["hasVersions"]
+
+    result = project.op(
+        "update", "version", version_id, {"productId": target_product_id}
+    )
+    assert result["success"], result
+    folders = folder_list(project)
+    assert not folders[source_id]["hasVersions"]
+    assert folders[target_id]["hasVersions"]
+
+
+def test_product_move(project: TempProject):
+    source_id = create_folder(project, name="source")
+    target_id = create_folder(project, name="target")
+    product_id = create_product(project, source_id)
+    project.create("version", productId=product_id, version=1)
+    assert not folder_list(project)[target_id]["hasVersions"]
+
+    result = project.op("update", "product", product_id, {"folderId": target_id})
+    assert result["success"], result
+    folders = folder_list(project)
+    assert not folders[source_id]["hasVersions"]
+    assert folders[target_id]["hasVersions"]
+
+
 # REST writes commit after `refresh_views` ran (inside their transaction)
 
 
@@ -141,6 +203,19 @@ def test_task_rest_update(project: TempProject):
     )
     assert response.status_code == 204, response.text
     assert folder_list(project)[folder_id]["taskNames"] == ["light"]
+
+
+def test_version_rest_create(project: TempProject):
+    folder_id = create_folder(project)
+    product_id = create_product(project, folder_id)
+    assert not folder_list(project)[folder_id]["hasVersions"]
+
+    response = project.api.post(
+        f"/api/projects/{project.name}/versions",
+        json={"productId": product_id, "version": 1},
+    )
+    assert response.status_code == 201, response.text
+    assert folder_list(project)[folder_id]["hasVersions"]
 
 
 def test_folder_thumbnail(project: TempProject):
