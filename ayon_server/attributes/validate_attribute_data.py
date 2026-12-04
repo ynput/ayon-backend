@@ -10,6 +10,34 @@ from ayon_server.entities.models.generator import (
 )
 from ayon_server.exceptions import BadRequestException
 from ayon_server.logging import log_traceback
+from ayon_server.utils import camelize
+
+# Limits that Pydantic cannot apply to values of some types. Such attributes
+# can be constructed, but validation of every value then fails (TypeError).
+NUMBER_LIMITS = ("gt", "ge", "lt", "le")
+LENGTH_LIMITS = ("min_length", "max_length", "min_items", "max_items")
+NO_NUMBER_LIMITS = {
+    "string",
+    "list_of_strings",
+    "list_of_integers",
+    "list_of_any",
+    "list_of_submodels",
+    "dict",
+}
+NO_LENGTH_LIMITS = {"integer", "float", "boolean", "datetime"}
+
+
+def get_invalid_limits(fdef: AttributeData) -> list[str]:
+    """Return the limits of the attribute, which do not fit its type."""
+    invalid: list[str] = []
+    if fdef.type in NO_NUMBER_LIMITS:
+        invalid += [k for k in NUMBER_LIMITS if getattr(fdef, k) is not None]
+    if fdef.type in NO_LENGTH_LIMITS:
+        invalid += [k for k in LENGTH_LIMITS if getattr(fdef, k) is not None]
+    # regex of numbers would change their values to strings
+    if fdef.regex and fdef.type != "string":
+        invalid.append("regex")
+    return invalid
 
 
 def validate_attribute_data(name: str, fdef: AttributeData) -> None:
@@ -32,6 +60,12 @@ def validate_attribute_data(name: str, fdef: AttributeData) -> None:
 
     if not name.isidentifier():
         raise BadRequestException(f"Attribute name '{name}' is not a valid identifier.")
+
+    if invalid := get_invalid_limits(fdef):
+        raise BadRequestException(
+            f"Attribute '{name}' of type '{fdef.type}' cannot use "
+            f"{', '.join(camelize(k) for k in invalid)}."
+        )
 
     definition = FieldDefinition(name=name, **fdef.model_dump())
     ftype, field = attribute_field(definition)

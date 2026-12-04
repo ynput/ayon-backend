@@ -135,14 +135,45 @@ def test_invalid_attribute_value_is_rejected(api, graphql, project_name):
             {"type": "integer", "title": "Default", "gt": 0, "default": 0},
             "Default value",
         ),
+        (
+            "apitestlimits",
+            {"type": "integer", "title": "Limits", "maxLength": 10},
+            "cannot use maxLength",
+        ),
+        (
+            "apitestlimits",
+            {"type": "string", "title": "Limits", "ge": 0},
+            "cannot use ge",
+        ),
     ],
 )
 def test_invalid_attribute_definition_is_rejected(api, name, data, message):
     payload = {"position": 999, "scope": ["folder"], "data": data}
     response = api.put(f"/api/attributes/{name}", json=payload)
-    assert response.status_code == 400
-    assert message in response.json()["detail"]
-    assert name not in get_attributes(api)
+    try:
+        assert response.status_code == 400
+        assert message in response.json()["detail"]
+        assert name not in get_attributes(api)
+    finally:
+        if response.is_success:
+            api.delete(f"/api/attributes/{name}")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"type": "integer", "title": "Limits", "ge": 0, "le": 10},
+        {"type": "string", "title": "Limits", "maxLength": 10, "regex": "^[a-z]*$"},
+    ],
+)
+def test_attribute_definition_with_limits_of_its_type_is_saved(api, data):
+    name = f"apiTest{uuid.uuid4().hex[:8]}"
+    payload = {"position": 999, "scope": ["folder"], "data": data}
+    assert api.put(f"/api/attributes/{name}", json=payload).status_code == 204
+    try:
+        assert name in get_attributes(api)
+    finally:
+        assert api.delete(f"/api/attributes/{name}").status_code == 204
 
 
 def test_attributes_can_change_at_runtime(api, graphql, project_name):
