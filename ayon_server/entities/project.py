@@ -471,24 +471,19 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
             raise KeyError("Unable to delete project. Not loaded")
 
         project_name = self.name
-        try:
-            async with Postgres.transaction():
-                await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK)
-                if not self.skeleton:
-                    await Postgres.execute(
-                        f"DROP SCHEMA project_{project_name} CASCADE"
-                    )
-                await Postgres.execute(
-                    "DELETE FROM public.projects WHERE name = $1", project_name
-                )
-        finally:
+        async with Postgres.transaction():
+            await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK)
+            if not self.skeleton:
+                await Postgres.execute(f"DROP SCHEMA project_{project_name} CASCADE")
+            await Postgres.execute(
+                "DELETE FROM public.projects WHERE name = $1", project_name
+            )
             # After the commit: dropped inside the transaction, a concurrent
-            # read would cache the deleted project again. Dropped when the
-            # delete failed too (the next read then loads the project again)
+            # read would cache the deleted project again, and a rebuild
+            # of the folder or project list would still see the project
             await Postgres.on_commit(lambda: clear_project_caches(project_name))
-        # after commit: a rebuild during the transaction still saw the project
-        await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
-        await Postgres.on_commit(build_project_list)
+            await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
+            await Postgres.on_commit(build_project_list)
         return True
 
     def as_user(self, user):
