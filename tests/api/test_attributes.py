@@ -249,7 +249,9 @@ def test_default_of_not_inherited_attribute(api, graphql, temp_project):
     name = f"apiTest{uuid.uuid4().hex[:8]}"
     payload = {
         "position": 999,
-        "scope": ["project", "folder", "task"],
+        # without project scope, a default-only change does not rebuild
+        # the cached folder list (it must not need to)
+        "scope": ["folder", "task"],
         "data": {
             "type": "integer",
             "title": "API test",

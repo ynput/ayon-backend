@@ -130,18 +130,23 @@ class FolderListLoader:
                 camelize_memo[src] = camelize(src)
             return camelize_memo[src]
 
-        # Attributes, which folders do not inherit, fall back to their defaults
-        # (as in resolve_attrib). The cache holds the stored values only,
-        # so a changed attribute definition does not need a rebuild.
+        # Attributes, which folders do not inherit, have their own value
+        # or the default (as in resolve_attrib). The cache holds the stored
+        # values only, so a changed attribute definition does not need a rebuild.
         defaults = attribute_library.not_inherited_defaults("folder")
 
         def process_record(record: dict[str, Any]) -> dict[str, Any]:
             result = {camelize_memoized(k): v for k, v in record.items()}
             if defaults:
                 attrib = result["attrib"]
+                own = result["ownAttrib"]
                 result["attrib"] = {
                     **attrib,
-                    **{k: v for k, v in defaults.items() if attrib.get(k) is None},
+                    **{
+                        k: v
+                        for k, v in defaults.items()
+                        if k not in own or attrib.get(k) is None
+                    },
                 }
             return result
 
