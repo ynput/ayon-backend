@@ -125,7 +125,11 @@ async def update_project_level_entity(
 
     hooks = OperationHooks.hooks()
     if hooks:
-        temp_entity = entity_class(project_name, entity.payload.model_dump())
+        temp_entity = entity_class(
+            project_name,
+            entity.payload.model_dump(),
+            own_attrib=entity.own_attrib.copy(),
+        )
         temp_entity.inherited_attrib = entity.inherited_attrib.copy()
         temp_payload = entity_class.model.patch_model(**operation.data)
         temp_entity.patch(temp_payload, user=user)

@@ -193,16 +193,18 @@ class AttributeLibrary:
             for name, value in project_defaults.items()
             if name in inheritable
         }
-        self._not_inherited_defaults = {
-            entity_type: {
-                row["name"]: row["data"]["default"]
-                for row in rows
-                if entity_type in row["scope"]
-                and row["data"].get("default") is not None
-                and row["name"] not in inheritable
-            }
-            for entity_type in INHERITING_ENTITY_TYPES
+        not_inherited_defaults: dict[str, dict[str, Any]] = {
+            entity_type: {} for entity_type in INHERITING_ENTITY_TYPES
         }
+        for row in rows:
+            default = row["data"].get("default")
+            if default is None or row["name"] in inheritable:
+                continue
+            if row["data"].get("type") == "integer" and isinstance(default, float):
+                default = int(default)  # a valid integer default may be 42.0
+            for entity_type in INHERITING_ENTITY_TYPES.intersection(row["scope"]):
+                not_inherited_defaults[entity_type][row["name"]] = default
+        self._not_inherited_defaults = not_inherited_defaults
         self._by_name = by_name
         self._scoped = scoped
         self._fingerprint = fingerprint or _fingerprint(rows)
@@ -278,6 +280,10 @@ class AttributeLibrary:
     def datetime_attributes(self) -> frozenset[str]:
         """Names of the datetime attributes (stored as ISO strings)."""
         return self._datetime_attributes
+
+    def not_inherited_defaults(self, entity_type: str) -> dict[str, Any]:
+        """Defaults of the attributes the entity type does not inherit."""
+        return self._not_inherited_defaults.get(entity_type, {})
 
     def by_name(self, name: str) -> dict[str, Any]:
         """Return attribute definition by name."""
