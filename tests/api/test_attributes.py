@@ -271,6 +271,14 @@ def test_default_of_not_inherited_attribute(api, graphql, temp_project):
         assert node["attrib"][name] == expected
         assert json.loads(node["allAttrib"]).get(name) == expected
         assert (name in node["ownAttrib"]) is own
+        if entity_type == "folder":
+            # the folder list (Overview, hierarchy) is served from a cache
+            url = f"/api/projects/{project}/folders?attrib=true"
+            response = api.get(url)
+            assert response.status_code == 200, response.text
+            item = next(f for f in response.json()["folders"] if f["id"] == entity_id)
+            assert item["attrib"].get(name) == expected, item["attrib"]
+            assert (name in item["ownAttrib"]) is own
 
     def patch(entity_type: str, entity_id: str, data: dict[str, Any]) -> None:
         url = f"/api/projects/{project}/{entity_type}s/{entity_id}"
@@ -300,5 +308,11 @@ def test_default_of_not_inherited_attribute(api, graphql, temp_project):
         patch("folder", folder_id, {"attrib": {name: None}})
         patch("folder", folder_id, {"label": "Defaults"})
         check("folder", folder_id, 42, own=False)
+
+        # a changed definition is used at once, also by the cached folder list
+        payload["data"]["default"] = 7
+        assert api.put(f"/api/attributes/{name}", json=payload).status_code == 204
+        check("folder", folder_id, 7, own=False)
+        check("task", task_id, 7, own=False)
     finally:
         assert api.delete(f"/api/attributes/{name}").status_code == 204
