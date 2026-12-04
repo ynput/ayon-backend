@@ -1,12 +1,11 @@
 import re
 from typing import TYPE_CHECKING, Literal
 
-import semver
-
 from api.desktop.deps import get_manifest
 from api.desktop.installers import get_installers
 from ayon_server.addons.library import AddonLibrary
 from ayon_server.exceptions import NotFoundException
+from ayon_server.helpers.versions import is_compatible
 from ayon_server.types import Field, OPModel
 from ayon_server.version import __version__ as ayon_version
 
@@ -18,16 +17,6 @@ if TYPE_CHECKING:
 
 # Project bundle placeholders are not real addon versions
 PLACEHOLDER_VERSIONS = ("__inherit__", "__disable__")
-
-
-def is_compatible(version: str, requirements: str) -> bool:
-    parsed_version = semver.Version.parse(version)
-    conditions = requirements.split(",")
-    for condition in conditions:
-        condition = condition.strip()
-        if not parsed_version.match(condition):
-            return False
-    return True
 
 
 def _python_minor(version: str) -> tuple[int, int] | None:

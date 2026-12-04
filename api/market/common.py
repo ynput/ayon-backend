@@ -1,7 +1,6 @@
 from typing import Any
 
 import httpx
-import semver
 
 from ayon_server.addons.library import AddonLibrary
 from ayon_server.config import ayonconfig
@@ -11,6 +10,7 @@ from ayon_server.exceptions import (
     ServiceUnavailableException,
 )
 from ayon_server.helpers.cloud import CloudUtils
+from ayon_server.helpers.versions import is_compatible as is_compatible_version
 from ayon_server.lib.postgres import Postgres
 from ayon_server.version import __version__ as ayon_version
 
@@ -88,10 +88,4 @@ async def get_local_production_addon_versions() -> dict[str, str]:
 def is_compatible(requirement: str | None = None) -> bool:
     if requirement is None:
         return True
-    parsed_version = semver.Version.parse(ayon_version)
-    conditions = requirement.split(",")
-    for condition in conditions:
-        condition = condition.strip()
-        if not parsed_version.match(condition):
-            return False
-    return True
+    return is_compatible_version(ayon_version, requirement)
