@@ -6,9 +6,10 @@ is reached through a version, as it does under `products`.
 
 from typing import Any
 
+import httpx
 import pytest
 
-from .conftest import GraphQL, TempProject
+from .conftest import GraphQL, TempProject, create_temp_project
 
 
 @pytest.fixture(scope="module")
@@ -125,3 +126,43 @@ def test_featured_version_fallback_of_version_product(
         expected = wip_product["versions"]["v001"]
         assert top == {"id": expected, "featuredVersionType": featured_type}
     assert nested == [top] * 2
+
+
+def test_featured_version_of_version_products_in_two_projects(
+    api: httpx.Client,
+    graphql: GraphQL,
+    temp_project: TempProject,
+    product: dict[str, Any],
+    wip_product: dict[str, Any],
+):
+    """Nested loads from two projects of one request can share a batch."""
+    with create_temp_project(api) as other:
+        folder_id = other.create(
+            "folder", name="other", folderType=other.folder_types[0]
+        )
+        product_id = other.create(
+            "product", name="render", folderId=folder_id, productType="render"
+        )
+        version_id = other.create("version", version=1, productId=product_id)
+
+        # latest version of each product
+        expected = {
+            product["id"]: product["versions"]["v002"],
+            wip_product["id"]: wip_product["versions"]["v001"],
+            product_id: version_id,
+        }
+        names = [temp_project.name, other.name] * 5
+        query = " ".join(
+            f'p{i}: project(name: "{name}") {{ versions {{ edges {{ node {{ '
+            'product { id featuredVersion(order: ["latest"]) { id } } } } } }'
+            for i, name in enumerate(names)
+        )
+        for _ in range(5):
+            data = graphql(f"{{ {query} }}")
+            seen = set()
+            for i in range(len(names)):
+                for edge in data[f"p{i}"]["versions"]["edges"]:
+                    node = edge["node"]["product"]
+                    assert node["featuredVersion"] == {"id": expected[node["id"]]}
+                    seen.add(node["id"])
+            assert seen == set(expected)

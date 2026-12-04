@@ -4,6 +4,7 @@ because they don't have access to the context object, which we
 need for access control.
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Any, NewType
 
 from ayon_server.exceptions import AyonException
@@ -18,6 +19,27 @@ from ayon_server.utils import SQLTool
 
 KeyType = NewType("KeyType", tuple[str, str])
 KeysType = NewType("KeysType", list[KeyType])
+
+
+def by_project(
+    load_fn: Callable[[list[KeyType]], Awaitable[list[Any]]],
+) -> Callable[[list[KeyType]], Awaitable[list[Any]]]:
+    """Run a single-project loader once per project of the batch.
+
+    Loads of nested fields from several projects in one request can
+    end up in the same batch.
+    """
+
+    async def load(keys: list[KeyType]) -> list[Any]:
+        groups: dict[str, list[KeyType]] = {}
+        for key in keys:
+            groups.setdefault(key[0], []).append(key)
+        results: dict[KeyType, Any] = {}
+        for group in groups.values():
+            results.update(zip(group, await load_fn(group)))
+        return [results[key] for key in keys]
+
+    return load
 
 
 def get_project_name(keys: list[KeyType]) -> str:

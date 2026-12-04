@@ -20,6 +20,7 @@ from ayon_server.graphql.connections import (
     UsersConnection,
 )
 from ayon_server.graphql.dataloaders import (
+    by_project,
     featured_version_loader,
     folder_loader,
     latest_version_loader,
@@ -80,9 +81,11 @@ async def graphql_get_context(request: Request, user: CurrentUser) -> dict[str, 
         "folder_loader": DataLoader(load_fn=folder_loader),
         "product_loader": DataLoader(load_fn=product_loader),
         "task_loader": DataLoader(load_fn=task_loader),
-        "version_loader": DataLoader(load_fn=version_loader),
+        "version_loader": DataLoader(load_fn=by_project(version_loader)),
         "latest_version_loader": DataLoader(load_fn=latest_version_loader),
-        "featured_version_loader": DataLoader(load_fn=featured_version_loader),
+        "featured_version_loader": DataLoader(
+            load_fn=by_project(featured_version_loader)
+        ),
         "user_loader": DataLoader(load_fn=user_loader),
         "workfile_loader": DataLoader(load_fn=workfile_loader),
         "representation_loader": DataLoader(load_fn=representation_loader),
