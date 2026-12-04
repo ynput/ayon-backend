@@ -17,7 +17,10 @@ from ayon_server.entities.core.attrib import attribute_library
 from ayon_server.helpers.get_entity_class import get_entity_class
 from ayon_server.helpers.hierarchy_cache import rebuild_hierarchy_cache
 from ayon_server.helpers.inherited_attributes import rebuild_inherited_attributes
-from ayon_server.helpers.project_list import get_project_list
+from ayon_server.helpers.project_list import (
+    get_project_list,
+    project_schema_exists,
+)
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.types import ProjectLevelEntityType
@@ -143,12 +146,6 @@ async def fix_table(
                 )
 
     return changed
-
-
-async def project_schema_exists(project_name: str) -> bool:
-    query = "SELECT to_regnamespace($1) IS NOT NULL AS exists"
-    row = await Postgres.fetchrow(query, f"project_{project_name}")
-    return bool(row and row["exists"])
 
 
 async def fix_project(
