@@ -145,6 +145,37 @@ async def fix_table(
     return changed
 
 
+async def project_schema_exists(project_name: str) -> bool:
+    query = "SELECT to_regnamespace($1) IS NOT NULL AS exists"
+    row = await Postgres.fetchrow(query, f"project_{project_name}")
+    return bool(row and row["exists"])
+
+
+async def fix_project(
+    project_name: str,
+    *,
+    dry_run: bool = False,
+    attribute_names: list[str] | None = None,
+) -> int:
+    """Fix the attribute values of a project and its entities."""
+    kwargs: dict[str, Any] = {"dry_run": dry_run, "attribute_names": attribute_names}
+    # Project attributes are inherited by the project entities,
+    # so they are checked (and rebuilt) together
+    changed = await fix_table(
+        "public.projects", "name", "project", key=project_name, **kwargs
+    )
+    for entity_type in get_args(ProjectLevelEntityType):
+        table = f"project_{project_name}.{entity_type}s"
+        changed += await fix_table(table, "id", entity_type, **kwargs)
+
+    # Changed definitions (e.g. the inherit flag) may change
+    # the inherited values even if no stored value changed
+    if (changed or attribute_names) and not dry_run:
+        await rebuild_inherited_attributes(project_name)
+        await rebuild_hierarchy_cache(project_name)
+    return changed
+
+
 async def fix_attribute_values(
     project_name: str | None = None,
     *,
@@ -169,21 +200,13 @@ async def fix_attribute_values(
         total += await fix_table("public.users", "name", "user", **kwargs)
 
     for name in project_names:
-        # Project attributes are inherited by the project entities,
-        # so they are checked (and rebuilt) together
-        changed = await fix_table(
-            "public.projects", "name", "project", key=name, **kwargs
-        )
-        for entity_type in get_args(ProjectLevelEntityType):
-            table = f"project_{name}.{entity_type}s"
-            changed += await fix_table(table, "id", entity_type, **kwargs)
-
-        # Changed definitions (e.g. the inherit flag) may change
-        # the inherited values even if no stored value changed
-        if (changed or attribute_names) and not dry_run:
-            await rebuild_inherited_attributes(name)
-            await rebuild_hierarchy_cache(name)
-        total += changed
+        try:
+            total += await fix_project(name, **kwargs)
+        except (Postgres.UndefinedTableError, Postgres.InvalidSchemaNameError):
+            # A project deleted after the project list was read is skipped
+            if project_name is not None or await project_schema_exists(name):
+                raise
+            logger.info(f"Project {name} was deleted, its attributes are not fixed")
 
     if total:
         logger.info(f"{'Would fix' if dry_run else 'Fixed'} {total} attribute values")
