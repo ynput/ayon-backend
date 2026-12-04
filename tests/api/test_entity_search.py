@@ -148,7 +148,7 @@ def test_rest_folder_search(
     }
     assert found({"textSearch": "sh010, robot"}) == {tree["sh010"], tree["robot"]}
     response = api.post(url, json={"textSearch": "x", "textSearchScope": ["bogus"]})
-    assert response.status_code == 422, response.text
+    assert response.status_code == 400, response.text
 
 
 def test_text_search_follows_folder_access(
