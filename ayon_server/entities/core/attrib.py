@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
+
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_traceback, logger
 from ayon_server.utils import json_dumps
@@ -60,6 +62,9 @@ class AttributeLibrary:
         self._datetime_attributes: frozenset[str] = frozenset()
         self._project_defaults: dict[str, Any] = {}
         self._inherited_defaults: dict[str, Any] = {}
+        # {folder/task: {attribute name: default}} of the attributes,
+        # which are not inherited (resolved without storing them)
+        self._not_inherited_defaults: dict[str, dict[str, Any]] = {}
         self._by_name: dict[str, dict[str, Any]] = {}
         # {entity type: {attribute name: definition}}
         self._scoped: dict[str, dict[str, dict[str, Any]]] = {}
@@ -154,9 +159,11 @@ class AttributeLibrary:
         for row in rows:
             for scope in row["scope"]:
                 attrd = {"name": row["name"], **row["data"]}
-                # Only project attributes have defaults (a new project stores
-                # them as its own values). Folders and tasks inherit values
-                # from their parents, other entities have only their own.
+                # Only project attributes have defaults in the models (a new
+                # project stores them as its own values). Folders and tasks
+                # inherit values from their parents or use the default
+                # without storing it (see resolve_attrib), other entities
+                # have only their own.
                 if (scope != "project") and ("default" in attrd):
                     del attrd["default"]
                 data[scope].append(attrd)
@@ -188,6 +195,22 @@ class AttributeLibrary:
             for name, value in project_defaults.items()
             if name in inheritable
         }
+        not_inherited_defaults: dict[str, dict[str, Any]] = {
+            entity_type: {} for entity_type in INHERITING_ENTITY_TYPES
+        }
+        for row in rows:
+            default = row["data"].get("default")
+            if default is None or row["name"] in inheritable:
+                continue
+            if row["data"].get("type") == "integer":
+                # a valid integer default may be stored as 42.0 or "42"
+                try:
+                    default = TypeAdapter(int).validate_python(default)
+                except ValidationError:
+                    continue
+            for entity_type in INHERITING_ENTITY_TYPES.intersection(row["scope"]):
+                not_inherited_defaults[entity_type][row["name"]] = default
+        self._not_inherited_defaults = not_inherited_defaults
         self._by_name = by_name
         self._scoped = scoped
         self._fingerprint = fingerprint or _fingerprint(rows)
@@ -264,6 +287,10 @@ class AttributeLibrary:
         """Names of the datetime attributes (stored as ISO strings)."""
         return self._datetime_attributes
 
+    def not_inherited_defaults(self, entity_type: str) -> dict[str, Any]:
+        """Defaults of the attributes the entity type does not inherit."""
+        return self._not_inherited_defaults.get(entity_type, {})
+
     def by_name(self, name: str) -> dict[str, Any]:
         """Return attribute definition by name."""
         try:
@@ -315,8 +342,11 @@ def resolve_attrib(
     3. project value (`project`)
     4. default value of the project attribute
 
+    Attributes, which folders and tasks do not inherit, have their own
+    value or the default value of the attribute.
+
     Projects have their own values and the defaults. Other entity types
-    have only their own values (only project attributes have defaults).
+    have only their own values.
 
     Stored values are not validated (they were, when they were written).
     None values and attributes without a definition are ignored.
@@ -341,7 +371,10 @@ def resolve_attrib(
             inherited={},
         )
 
-    inherited_values: dict[str, Any] = {}
+    # Not inherited attributes fall back to their defaults
+    inherited_values: dict[str, Any] = dict(
+        lib._not_inherited_defaults.get(entity_type, {})
+    )
     for layer in (lib._inherited_defaults, project, inherited):
         if layer:
             inherited_values.update(
