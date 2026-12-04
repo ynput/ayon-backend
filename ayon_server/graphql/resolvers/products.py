@@ -55,7 +55,11 @@ from .field_stats import (
     generate_specific_stats_columns,
     generate_stats_columns,
 )
-from .sorting import get_attrib_sort_case, get_status_sort_case
+from .sorting import (
+    get_attrib_sort_case,
+    get_folder_types_sort_case,
+    get_status_sort_case,
+)
 
 SORT_OPTIONS = {
     "name": "products.name",
@@ -664,6 +668,9 @@ async def get_products(
         if sort_key == "status":
             status_type_case = get_status_sort_case(project, "products.status")
             columns.append(status_type_case)
+
+        elif sort_key == "folderType":
+            columns.append(get_folder_types_sort_case(project))
 
         elif sort_key == "path":
             columns.extend(["folder_ex.path", "products.name"])
