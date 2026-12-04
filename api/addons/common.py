@@ -2,6 +2,7 @@ from typing import Any, Literal
 
 from ayon_server.addons import AddonLibrary
 from ayon_server.exceptions import NotFoundException
+from ayon_server.models.field_info import get_field_extra
 from ayon_server.settings import BaseSettingsModel
 from ayon_server.settings.set_addon_settings import set_addon_settings
 from ayon_server.types import Field, OPModel
@@ -13,20 +14,44 @@ class ModifyOverridesRequestModel(OPModel):
     path: list[str] = Field(..., title="Path")
 
 
-def _pin_model(model: BaseSettingsModel, target: dict[str, Any]) -> None:
+# Scope of a field without an explicit scope (or of its parent)
+DEFAULT_SCOPE = ["studio", "project"]
+
+PinLevel = Literal["studio", "project", "site"]
+
+
+def _field_scope(
+    model: BaseSettingsModel, key: str, parent_scope: list[str]
+) -> list[str]:
+    """Return the scope of a field. Fields without a scope inherit it."""
+    scope = get_field_extra(type(model).model_fields[key]).get("scope")
+    return scope if isinstance(scope, list) else parent_scope
+
+
+def _pin_model(
+    model: BaseSettingsModel,
+    target: dict[str, Any],
+    level: PinLevel,
+    scope: list[str],
+) -> None:
     """Pin all fields of a non-group model to the target overrides.
 
     Non-group submodels are crawled recursively, everything else
-    (groups, lists, scalars) is pinned as a whole.
+    (groups, lists, scalars) is pinned as a whole. Fields whose scope
+    does not include the target level are skipped.
     """
     data = model.model_dump()
     for key in type(model).model_fields:
+        field_scope = _field_scope(model, key, scope)
         value = getattr(model, key)
         if isinstance(value, BaseSettingsModel) and not value._isGroup:
-            if not isinstance(target.get(key), dict):
-                target[key] = {}
-            _pin_model(value, target[key])
-        else:
+            child = target.get(key)
+            if not isinstance(child, dict):
+                child = {}
+            _pin_model(value, child, level, field_scope)
+            if child:
+                target[key] = child
+        elif level in field_scope:
             target[key] = data[key]
 
 
@@ -34,9 +59,15 @@ def _pin_path(
     settings: BaseSettingsModel,
     overrides: dict[str, Any],
     path: list[str],
+    level: PinLevel,
 ) -> None:
-    """Pin the current value of the field at the given path to overrides."""
+    """Pin the current value of the field at the given path to overrides.
+
+    Fields whose scope does not include the target level are not pinned.
+    """
     c_field: Any = settings
+    c_scope = DEFAULT_SCOPE
+    parents: list[tuple[dict[str, Any], str]] = []
     c_overr = overrides
 
     for key in path:
@@ -46,19 +77,28 @@ def _pin_path(
             raise KeyError(f"{key} is not present in {c_field}")
 
         parent = c_field
+        c_scope = _field_scope(parent, key, c_scope)
         c_field = getattr(c_field, key)
         if isinstance(c_field, BaseSettingsModel) and not c_field._isGroup:
             if not isinstance(c_overr.get(key), dict):
+                parents.append((c_overr, key))
                 c_overr[key] = {}
             c_overr = c_overr[key]
             continue
 
         # Groups, lists and scalars are pinned as a whole
-        c_overr[key] = parent.model_dump()[key]
-        return
+        if level in c_scope:
+            c_overr[key] = parent.model_dump()[key]
+        break
+    else:
+        # Path points to a non-group model: pin all its children
+        _pin_model(c_field, c_overr, level, c_scope)
 
-    # Path points to a non-group model: pin all its children
-    _pin_model(c_field, c_overr)
+    # Do not leave empty branches created above when nothing was pinned
+    for target, key in reversed(parents):
+        if target[key]:
+            break
+        del target[key]
 
 
 async def remove_override(
@@ -112,7 +152,7 @@ async def pin_override(
     if not settings:
         return
 
-    _pin_path(settings, overrides, path)
+    _pin_path(settings, overrides, path, "project" if project_name else "studio")
 
     await set_addon_settings(
         addon_name,
@@ -171,7 +211,7 @@ async def pin_site_override(
     if not settings:
         return
 
-    _pin_path(settings, overrides, path)
+    _pin_path(settings, overrides, path, "site")
 
     await set_addon_settings(
         addon_name,
