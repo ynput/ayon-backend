@@ -68,6 +68,21 @@ class ServerReplicas:
                 logger.debug(f"Invalid replica info for {replica_id}")
 
     @staticmethod
+    def loaded_everywhere(replicas: list[ReplicaInfo], name: str, version: str) -> bool:
+        """Every ready replica has the addon version loaded (and one is ready)"""
+        # Replicas still starting load the addon from disk, skip them
+        ready = [r for r in replicas if r.ready]
+        return bool(ready) and all(version in r.addons.get(name, []) for r in ready)
+
+    @staticmethod
+    def broken_on(replicas: list[ReplicaInfo], name: str, version: str) -> str | None:
+        """Error of the first replica that failed to load the version"""
+        for r in replicas:
+            if (error := r.broken.get(name, {}).get(version)) is not None:
+                return error
+        return None
+
+    @staticmethod
     def out_of_sync(replicas: list[ReplicaInfo]) -> int:
         """Number of ready replicas that differ from the majority
 
