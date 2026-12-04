@@ -153,7 +153,7 @@ async def ensure_required_project_link_types(
     if added:
         # invalidate the separate anatomy cache (helpers.anatomy.get_project_anatomy)
         # so it doesn't keep serving the stale link types until its own TTL expires
-        await Redis.delete("project-anatomy", project_name)
+        await Postgres.on_commit(lambda: Redis.delete("project-anatomy", project_name))
 
     return added
 
@@ -345,8 +345,10 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         if for_update:
             # we're inside the caller's transaction, which may still roll back
             # (including the backfill above) - don't publish uncommitted data,
-            # just drop the cache and let the next regular load repopulate it
-            await Redis.delete("project-data", project_name)
+            # just drop the cache and let the next regular load repopulate it.
+            # After the commit: dropped earlier, a concurrent load would
+            # cache the project as it was before the transaction
+            await Postgres.on_commit(lambda: Redis.delete("project-data", project_name))
         else:
             await Redis.set_json("project-data", project_name, payload, ttl=3600)
         project = cls.from_record(payload=payload)
@@ -363,11 +365,18 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
 
     async def commit(self):
         """Post-update commit."""
-        await Redis.delete("project-anatomy", self.name)
-        await Redis.delete("project-data", self.name)
-        # Dropped after the commit, so it is not rebuilt from uncommitted data
+        project_name = self.name
+
+        async def clear_caches() -> None:
+            await Redis.delete("project-anatomy", project_name)
+            await Redis.delete("project-data", project_name)
+
+        # The caller may hold a transaction that save() only joined. Caches are
+        # dropped after it commits: dropped earlier, a concurrent read would
+        # fill them again with the data from before the transaction
+        await Postgres.on_commit(clear_caches)
         if self.folder_cache_stale:
-            await invalidate_hierarchy_cache(self.name)
+            await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
             self.folder_cache_stale = False
         await self.refresh_views()
 
