@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
+
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_traceback, logger
 from ayon_server.utils import json_dumps
@@ -200,8 +202,12 @@ class AttributeLibrary:
             default = row["data"].get("default")
             if default is None or row["name"] in inheritable:
                 continue
-            if row["data"].get("type") == "integer" and isinstance(default, float):
-                default = int(default)  # a valid integer default may be 42.0
+            if row["data"].get("type") == "integer":
+                # a valid integer default may be stored as 42.0 or "42"
+                try:
+                    default = TypeAdapter(int).validate_python(default)
+                except ValidationError:
+                    continue
             for entity_type in INHERITING_ENTITY_TYPES.intersection(row["scope"]):
                 not_inherited_defaults[entity_type][row["name"]] = default
         self._not_inherited_defaults = not_inherited_defaults
