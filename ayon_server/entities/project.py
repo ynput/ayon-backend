@@ -368,8 +368,9 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         project_name = self.name
 
         async def clear_caches() -> None:
-            await Redis.delete("project-anatomy", project_name)
+            # project-data first: the anatomy is rebuilt from it
             await Redis.delete("project-data", project_name)
+            await Redis.delete("project-anatomy", project_name)
 
         # The caller may hold a transaction that save() only joined. Caches are
         # dropped after it commits: dropped earlier, a concurrent read would
