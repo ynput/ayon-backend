@@ -608,7 +608,7 @@ class BaseServerAddon:
                 return None
             data = row["data"]
 
-        return site_settings_model(**data).model_dump()
+        return site_settings_model(**data).model_dump(exclude_none=True)
 
     async def on_settings_changed(
         self,

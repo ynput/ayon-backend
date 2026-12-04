@@ -254,7 +254,7 @@ async def _get_all_settings(
                     has_project_site_overrides=settings._has_site_overrides
                     if settings
                     else None,
-                    settings=settings.model_dump()
+                    settings=settings.model_dump(exclude_none=True)
                     if (settings and not summary)
                     else {},
                     # Clients expect a dict, even without site settings
