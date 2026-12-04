@@ -1,7 +1,7 @@
-"""Sorting products and versions by folder type.
+"""Sorting products and versions by folder type, and versions by task type.
 
-Folder types are sorted in the order the project anatomy defines them,
-like the folders query does, not alphabetically.
+Folder and task types are sorted in the order the project anatomy defines
+them, like the folders and tasks queries do, not alphabetically.
 """
 
 from collections.abc import Iterator
@@ -12,36 +12,48 @@ import pytest
 from .conftest import GraphQL, TempProject, create_temp_project
 
 
-@pytest.fixture(scope="module")
-def project(api: httpx.Client) -> Iterator[tuple[TempProject, list[str]]]:
-    """A project whose anatomy order of three folder types is not alphabetical.
+def reorder(api: httpx.Client, project_name: str, key: str, first: list[str]) -> None:
+    """Put the given types first in the project anatomy, in that order."""
+    url = f"/api/projects/{project_name}"
+    types = {t["name"]: t for t in api.get(url).json()[key]}
+    reordered = first + [n for n in types if n not in first]
+    response = api.patch(url, json={key: [types[n] for n in reordered]})
+    assert response.status_code == 204, response.text
+    stored = [t["name"] for t in api.get(url).json()[key]]
+    assert stored == reordered
 
-    Yields the project and those folder types in their anatomy order.
-    Each has a folder with one product and one version, created in
-    alphabetical order.
+
+@pytest.fixture(scope="module")
+def project(api: httpx.Client) -> Iterator[tuple[TempProject, list[str], list[str]]]:
+    """A project whose anatomy orders of three folder types and three task
+    types are not alphabetical (and differ from each other).
+
+    Yields the project and those folder and task types in their anatomy
+    order. Each folder type has a folder with one task, one product and one
+    version of that task, created in alphabetical order of the folder type.
     """
     with create_temp_project(api) as project:
         a, b, c = sorted(project.folder_types)[:3]
-        anatomy_order = [c, a, b]
+        folder_order = [c, a, b]
+        reorder(api, project.name, "folderTypes", folder_order)
 
-        url = f"/api/projects/{project.name}"
-        types = {t["name"]: t for t in api.get(url).json()["folderTypes"]}
-        reordered = anatomy_order + [n for n in types if n not in anatomy_order]
-        response = api.patch(url, json={"folderTypes": [types[n] for n in reordered]})
-        assert response.status_code == 204, response.text
-        stored = [t["name"] for t in api.get(url).json()["folderTypes"]]
-        assert stored == reordered
+        a, b, c = sorted(project.task_types)[:3]
+        task_order = [b, c, a]
+        reorder(api, project.name, "taskTypes", task_order)
 
-        for folder_type in sorted(anatomy_order):
+        for folder_type, task_type in zip(sorted(folder_order), sorted(task_order)):
             folder_id = project.create(
                 "folder", name=folder_type.lower(), folderType=folder_type
+            )
+            task_id = project.create(
+                "task", name=task_type.lower(), taskType=task_type, folderId=folder_id
             )
             product_id = project.create(
                 "product", name="render", productType="render", folderId=folder_id
             )
-            project.create("version", version=1, productId=product_id)
+            project.create("version", version=1, productId=product_id, taskId=task_id)
 
-        yield project, anatomy_order
+        yield project, folder_order, task_order
 
 
 def query(graphql: GraphQL, project_name: str, entities: str, sort_by: str) -> list:
@@ -73,10 +85,34 @@ def query(graphql: GraphQL, project_name: str, entities: str, sort_by: str) -> l
     return [folder_types[n["product"]["folderId"]] for n in nodes]
 
 
+def query_task_types(
+    graphql: GraphQL, project_name: str, entities: str, sort_by: str
+) -> list:
+    """Return the task types of the entities in the order they are listed."""
+    node = "taskType" if entities == "tasks" else "task { taskType }"
+    data = graphql(
+        f'{{ project(name: "{project_name}") {{ '
+        f'{entities}(sortBy: "{sort_by}") {{ edges {{ node {{ {node} }} }} }} }} }}'
+    )
+    nodes = [edge["node"] for edge in data["project"][entities]["edges"]]
+    if entities == "tasks":
+        return [n["taskType"] for n in nodes]
+    return [n["task"]["taskType"] for n in nodes]
+
+
 @pytest.mark.parametrize("entities", ["folders", "products", "versions"])
 @pytest.mark.parametrize("descending", [False, True])
 def test_sort_by_folder_type(graphql: GraphQL, project, entities, descending):
-    temp_project, anatomy_order = project
+    temp_project, folder_order, _ = project
     sort_by = "-folderType" if descending else "folderType"
-    expected = anatomy_order[::-1] if descending else anatomy_order
+    expected = folder_order[::-1] if descending else folder_order
     assert query(graphql, temp_project.name, entities, sort_by) == expected
+
+
+@pytest.mark.parametrize("entities", ["tasks", "versions"])
+@pytest.mark.parametrize("descending", [False, True])
+def test_sort_by_task_type(graphql: GraphQL, project, entities, descending):
+    temp_project, _, task_order = project
+    sort_by = "-taskType" if descending else "taskType"
+    expected = task_order[::-1] if descending else task_order
+    assert query_task_types(graphql, temp_project.name, entities, sort_by) == expected

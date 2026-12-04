@@ -65,6 +65,7 @@ from .sorting import (
     get_attrib_sort_case,
     get_folder_types_sort_case,
     get_status_sort_case,
+    get_task_types_sort_case,
 )
 
 SORT_OPTIONS = {
@@ -926,6 +927,8 @@ async def get_versions(
             columns.append(status_type_case)
         elif sort_key == "folderType":
             columns.append(get_folder_types_sort_case(project))
+        elif sort_key == "taskType":
+            columns.append(get_task_types_sort_case(project))
         elif sort_key == "path":
             columns.extend(["folder_ex.path", "products.name", "versions.version"])
         elif sort_key in SORT_OPTIONS:
