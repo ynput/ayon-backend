@@ -57,6 +57,13 @@ NOT_STORED_FIELDS = [
 ]
 
 
+async def clear_project_caches(project_name: str) -> None:
+    """Drop the cached project and its anatomy."""
+    # project-data first: the anatomy is rebuilt from it
+    await Redis.delete("project-data", project_name)
+    await Redis.delete("project-anatomy", project_name)
+
+
 async def ensure_required_project_link_types(
     project_name: str,
     link_types: list[dict[str, Any]],
@@ -367,19 +374,16 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         """Post-update commit."""
         project_name = self.name
 
-        async def clear_caches() -> None:
-            # project-data first: the anatomy is rebuilt from it
-            await Redis.delete("project-data", project_name)
-            await Redis.delete("project-anatomy", project_name)
-
         # The caller may hold a transaction that save() only joined. Caches are
         # dropped after it commits: dropped earlier, a concurrent read would
         # fill them again with the data from before the transaction
-        await Postgres.on_commit(clear_caches)
+        await Postgres.on_commit(lambda: clear_project_caches(project_name))
         if self.folder_cache_stale:
             await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
             self.folder_cache_stale = False
-        await self.refresh_views()
+        # Also after the commit: the project list must not show a project
+        # (or its name, label...) from a transaction that is rolled back
+        await Postgres.on_commit(self.refresh_views)
 
     async def save(self, *args, **kwargs) -> bool:
         """Save the project to the database."""
@@ -466,20 +470,24 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         if not self.name:
             raise KeyError("Unable to delete project. Not loaded")
 
-        async with Postgres.transaction():
-            await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK)
-            try:
+        project_name = self.name
+        try:
+            async with Postgres.transaction():
+                await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK)
                 if not self.skeleton:
-                    await Postgres.execute(f"DROP SCHEMA project_{self.name} CASCADE")
+                    await Postgres.execute(
+                        f"DROP SCHEMA project_{project_name} CASCADE"
+                    )
                 await Postgres.execute(
-                    "DELETE FROM public.projects WHERE name = $1", self.name
+                    "DELETE FROM public.projects WHERE name = $1", project_name
                 )
-            finally:
-                await Redis.delete("global", "project-list")
-                await Redis.delete("project-anatomy", self.name)
-                await Redis.delete("project-data", self.name)
+        finally:
+            # After the commit: dropped inside the transaction, a concurrent
+            # read would cache the deleted project again. Dropped when the
+            # delete failed too (the next read then loads the project again)
+            await Postgres.on_commit(lambda: clear_project_caches(project_name))
         # after commit: a rebuild during the transaction still saw the project
-        await Postgres.on_commit(lambda: invalidate_hierarchy_cache(self.name))
+        await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
         await Postgres.on_commit(build_project_list)
         return True
 
