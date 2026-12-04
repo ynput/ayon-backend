@@ -1,3 +1,4 @@
+import copy
 from typing import Any, Literal
 
 from ayon_server.addons import AddonLibrary
@@ -38,11 +39,13 @@ def _pin_model(
 
     Non-group submodels are crawled recursively, everything else
     (groups, lists, scalars) is pinned as a whole. Fields whose scope
-    does not include the target level are skipped.
+    does not include the target level are skipped with their children.
     """
     data = model.model_dump()
     for key in type(model).model_fields:
         field_scope = _field_scope(model, key, scope)
+        if level not in field_scope:
+            continue
         value = getattr(model, key)
         if isinstance(value, BaseSettingsModel) and not value._isGroup:
             child = target.get(key)
@@ -51,7 +54,7 @@ def _pin_model(
             _pin_model(value, child, level, field_scope)
             if child:
                 target[key] = child
-        elif level in field_scope:
+        else:
             target[key] = data[key]
 
 
@@ -63,7 +66,8 @@ def _pin_path(
 ) -> None:
     """Pin the current value of the field at the given path to overrides.
 
-    Fields whose scope does not include the target level are not pinned.
+    Fields whose scope does not include the target level are not pinned,
+    neither are their children.
     """
     c_field: Any = settings
     c_scope = DEFAULT_SCOPE
@@ -78,6 +82,8 @@ def _pin_path(
 
         parent = c_field
         c_scope = _field_scope(parent, key, c_scope)
+        if level not in c_scope:
+            break
         c_field = getattr(c_field, key)
         if isinstance(c_field, BaseSettingsModel) and not c_field._isGroup:
             if not isinstance(c_overr.get(key), dict):
@@ -87,8 +93,7 @@ def _pin_path(
             continue
 
         # Groups, lists and scalars are pinned as a whole
-        if level in c_scope:
-            c_overr[key] = parent.model_dump()[key]
+        c_overr[key] = parent.model_dump()[key]
         break
     else:
         # Path points to a non-group model: pin all its children
@@ -152,7 +157,10 @@ async def pin_override(
     if not settings:
         return
 
+    original = copy.deepcopy(overrides)
     _pin_path(settings, overrides, path, "project" if project_name else "studio")
+    if overrides == original:
+        return
 
     await set_addon_settings(
         addon_name,
@@ -211,7 +219,10 @@ async def pin_site_override(
     if not settings:
         return
 
+    original = copy.deepcopy(overrides)
     _pin_path(settings, overrides, path, "site")
+    if overrides == original:
+        return
 
     await set_addon_settings(
         addon_name,
