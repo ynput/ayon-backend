@@ -50,6 +50,9 @@ class ProductNode(BaseNode):
     _hero_version_data: strawberry.Private[dict[str, Any] | None] = None
     _latest_done_version_data: strawberry.Private[dict[str, Any] | None] = None
     _latest_version_data: strawberry.Private[dict[str, Any] | None] = None
+    # False when the product did not come from the products resolver
+    # with featuredVersion requested (e.g. `version.product`)
+    _has_featured_data: strawberry.Private[bool] = False
 
     # GraphQL specifics
 
@@ -120,6 +123,9 @@ class ProductNode(BaseNode):
         if order is None:
             order = ["latestDone", "hero", "latest"]
 
+        if not self._has_featured_data:
+            return await self._load_featured_version(info, order)
+
         for item in order:
             if item == "hero" and self._hero_version_data:
                 data = self._hero_version_data
@@ -152,6 +158,29 @@ class ProductNode(BaseNode):
                 self.project_name, data, info.context
             )
 
+        return None
+
+    async def _load_featured_version(
+        self, info: Info, order: list[str]
+    ) -> VersionNode | None:
+        candidates = await info.context["featured_version_loader"].load(
+            (self.project_name, self.id)
+        )
+        if not candidates:
+            return None
+        for item in order:
+            if not (version_id := candidates.get(item)):
+                continue
+            record = await info.context["version_loader"].load(
+                (self.project_name, version_id)
+            )
+            if record is None:
+                continue
+            data = dict(record)
+            data["featured_version_type"] = item
+            return await info.context["version_from_record"](
+                self.project_name, data, info.context
+            )
         return None
 
 
@@ -219,6 +248,14 @@ async def product_from_record(
         _hero_version_data=record.get("_hero_version_data"),
         _latest_done_version_data=record.get("_latest_done_version_data"),
         _latest_version_data=record.get("_latest_version_data"),
+        _has_featured_data=any(
+            key in record
+            for key in (
+                "_hero_version_data",
+                "_latest_done_version_data",
+                "_latest_version_data",
+            )
+        ),
     )
 
 

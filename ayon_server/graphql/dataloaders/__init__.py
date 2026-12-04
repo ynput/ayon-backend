@@ -7,6 +7,10 @@ need for access control.
 from typing import Any, NewType
 
 from ayon_server.exceptions import AyonException
+from ayon_server.graphql.resolvers.featured_versions import (
+    done_statuses_cte,
+    featured_version_joins,
+)
 from ayon_server.lib.postgres import Postgres
 
 # from ayon_server.logging import logger
@@ -270,6 +274,45 @@ async def latest_version_loader(keys: list[KeyType]) -> list[dict[str, Any] | No
     async for record in Postgres.iterate(query):
         key: KeyType = KeyType((project_name, str(record["product_id"])))
         result_dict[key] = record
+    return [result_dict[k] for k in keys]
+
+
+async def featured_version_loader(
+    keys: list[KeyType],
+) -> list[dict[str, str | None] | None]:
+    """Load the ids of the featured version candidates of given products.
+
+    Returns {"hero": id, "latestDone": id, "latest": id} for each product
+    (the same candidates as the products resolver).
+    """
+
+    result_dict = dict.fromkeys(keys)
+    project_name = get_project_name(keys)
+    joins = featured_version_joins(project_name, "p")
+
+    query = f"""
+        WITH {done_statuses_cte(project_name)}
+        SELECT
+            p.product_id,
+            hp.id AS hero,
+            ldv.id AS latest_done,
+            lv.id AS latest
+        FROM (
+            SELECT id AS product_id FROM project_{project_name}.products
+            WHERE id IN {SQLTool.id_array([k[1] for k in keys])}
+        ) AS p
+        {joins["hp"]}
+        {joins["ldv"]}
+        {joins["lv"]}
+        """
+
+    async for record in Postgres.iterate(query):
+        key: KeyType = KeyType((project_name, str(record["product_id"])))
+        result_dict[key] = {
+            "hero": record["hero"],
+            "latestDone": record["latest_done"],
+            "latest": record["latest"],
+        }
     return [result_dict[k] for k in keys]
 
 
