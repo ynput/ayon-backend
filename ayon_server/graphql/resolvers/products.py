@@ -340,6 +340,38 @@ async def get_products(
                 OFFSET 0
             ) AS has_reviewables
         """
+        version_cols = has_reviewables_col
+
+        if fields.any_endswith("latestComments"):
+            # Cast to text: to_jsonb would nest it as an array, and the
+            # version node expects the JSON string other resolvers return
+            version_cols += f""",
+            (
+                SELECT json_agg(
+                    json_build_object(
+                        'activity_id', activity_id,
+                        'body', body,
+                        'author', author,
+                        'created_at', created_at
+                    )
+                    ORDER BY created_at DESC
+                )
+                FROM (
+                    SELECT
+                        activity_id,
+                        body,
+                        activity_data->>'author' AS author,
+                        created_at
+                    FROM project_{project_name}.activity_feed
+                    WHERE activity_type = 'comment'
+                    AND entity_type = 'version'
+                    AND reference_type = 'origin'
+                    AND entity_id = v.id
+                    ORDER BY created_at DESC
+                    LIMIT 5
+                ) c
+            )::text AS latest_comments
+            """
 
         if "hero" in req_order:
             sql_columns.append(
@@ -349,7 +381,7 @@ async def get_products(
                         SELECT
                             v.*,
                             hv.id AS hero_version_id,
-                            {has_reviewables_col}
+                            {version_cols}
                         FROM project_{project_name}.versions AS hv
                         JOIN project_{project_name}.versions AS v
                         ON v.product_id = hv.product_id
@@ -368,7 +400,7 @@ async def get_products(
                 f"""
                 (
                     SELECT to_jsonb(x.*) FROM (
-                        SELECT v.*, {has_reviewables_col}
+                        SELECT v.*, {version_cols}
                         FROM project_{project_name}.versions AS v
                         WHERE v.product_id = products.id
                         AND v.version >= 0
@@ -388,7 +420,7 @@ async def get_products(
                 f"""
                 (
                     SELECT to_jsonb(x.*) FROM (
-                        SELECT v.*, {has_reviewables_col}
+                        SELECT v.*, {version_cols}
                         FROM project_{project_name}.versions AS v
                         WHERE v.product_id = products.id
                         AND v.version >= 0
