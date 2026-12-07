@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from .rest_model import RestField, RestModel
 
 IconType = Literal["material-symbols", "url"]
-IconShape = Literal["square", "circle"]
+IconShape = Literal["circle"]
 
 
 class IconModel(RestModel):
@@ -46,8 +46,7 @@ class IconModel(RestModel):
         RestField(
             title="Icon Shape",
             description=(
-                "How to crop the image (for type url). "
-                "Square when not set, circle for people"
+                "Set to circle for people (avatars), for type url. Not set: plain image"
             ),
             example="circle",
         ),
