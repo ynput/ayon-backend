@@ -198,6 +198,7 @@ class UsersEnumResolver(BaseEnumResolver):
                     icon=IconModel(
                         type="url",
                         url=f"/api/users/{name}/avatar",
+                        shape="circle",
                     ),
                 )
                 result.append(item)
