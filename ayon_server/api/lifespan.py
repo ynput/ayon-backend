@@ -14,11 +14,12 @@ from ayon_server.api.system import (
     clear_server_restart_required,
     require_server_restart,
 )
+from ayon_server.background.replica_heartbeat import replica_heartbeat
 from ayon_server.background.workers import background_workers
 from ayon_server.config import ayonconfig
 from ayon_server.events import EventStream
 from ayon_server.helpers.cloud import CloudUtils
-from ayon_server.helpers.migrate_addon_settings import migrate_addon_settings
+from ayon_server.helpers.replicas import ServerReplicas
 from ayon_server.initialize import ayon_init
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_exception, log_traceback, logger
@@ -178,107 +179,35 @@ async def load_new_addon_versions(target_app: "FastAPI") -> None:
                 )
 
 
+async def confirm_hot_load(event: "EventModel") -> None:
+    """Finish the hot load event once every ready replica loaded the addon.
+
+    Each replica checks after its own load, so the last one to load
+    finishes it. A replica that dies before loading leaves it pending.
+    """
+    name, version = event.summary.get("name"), event.summary.get("version")
+    if not (name and version):
+        return
+    await replica_heartbeat.beat()  # publish this replica's addons now
+    replicas = [r async for r in ServerReplicas.iter()]
+    if (error := ServerReplicas.broken_on(replicas, name, version)) is not None:
+        await EventStream.update(
+            event.id,
+            status="failed",
+            description=f"Unable to load addon {name} {version}: {error}",
+        )
+    elif ServerReplicas.loaded_everywhere(replicas, name, version):
+        await EventStream.update(
+            event.id,
+            status="finished",
+            description=f"Addon {name} {version} loaded",
+        )
+
+
 def init_addon_static(target_app: "FastAPI") -> None:
     """Serve static files for addon frontends."""
 
     target_app.include_router(addon_static_router)
-
-
-async def addon_update(library: AddonLibrary) -> None:
-    if not (required_addons := await CloudUtils.get_required_addons()):
-        return
-
-    async with Postgres.transaction():
-        res = await Postgres.fetchrow(
-            """
-            SELECT data->'addons' AS addons
-            FROM public.bundles WHERE is_production = TRUE
-            """
-        )
-        bundle_update_needed = False
-        if res:
-            production_addons = dict(res["addons"] or {})
-            has_previous_bundle = True
-        else:
-            production_addons = {}
-            has_previous_bundle = False
-
-        for addon_name, addon_version in required_addons:
-            if production_addons.get(addon_name) == addon_version:
-                continue
-
-            from ayon_server.exceptions import NotFoundException
-
-            try:
-                addon = library.addon(addon_name, addon_version)
-            except NotFoundException:
-                logger.debug(
-                    f"Required addon {addon_name} {addon_version} is not installed"
-                )
-                continue
-
-            logger.debug(
-                f"Adding required addon {addon_name} {addon_version} "
-                "to production bundle"
-            )
-
-            if production_addons.get(addon_name):
-                # previous version of the addon is in production, migrate settings
-
-                logger.debug(
-                    f"Migrating {addon_name} settings "
-                    f"from {production_addons[addon_name]} to {addon_version}"
-                )
-
-                try:
-                    production_addon = library.addon(
-                        addon_name, production_addons[addon_name]
-                    )
-                    await migrate_addon_settings(
-                        source_addon=production_addon,
-                        target_addon=addon,
-                        source_variant="production",
-                        target_variant="production",
-                    )
-                except Exception as e:
-                    log_traceback(f"Error migrating {addon_name} settings")
-                    logger.error(f"Unable to migrate {addon_name} settings: {e}")
-                    continue
-
-            # add the required addon to production bundle
-            bundle_update_needed = True
-            production_addons[addon_name] = addon_version
-
-        if bundle_update_needed:
-            if has_previous_bundle:
-                logger.debug("Updating production bundle with required addons")
-                await Postgres.execute(
-                    """
-                    UPDATE public.bundles
-                    SET data = jsonb_set(data, '{addons}', $1::jsonb),
-                        updated_at = NOW()
-                    WHERE is_production = TRUE
-                    """,
-                    production_addons,
-                )
-            else:
-                logger.debug("Creating production bundle with required addons")
-                await Postgres.execute(
-                    """
-                    INSERT INTO public.bundles (name, is_production, data)
-                    VALUES (
-                        concat('InitialBundle_', extract(epoch from now())::int),
-                        TRUE,
-                        $1
-                    )
-                    """,
-                    {
-                        "addons": production_addons,
-                        "installer_version": None,
-                        "dependency_packages": {},
-                    },
-                )
-            logger.debug("Production bundle updated with required addons")
 
 
 async def _startup(app: "FastAPI") -> None:
@@ -316,8 +245,6 @@ async def _startup(app: "FastAPI") -> None:
             description="Server restart requested during addon initialization",
         )
         return
-
-    await addon_update(library)
 
     restart_requested = False
     bad_addons = {}
@@ -357,8 +284,9 @@ async def _startup(app: "FastAPI") -> None:
         await AddonLibrary.clear_addon_list_cache()
         await clear_server_restart_required()
 
-        async def hot_load_addons(_event: "EventModel") -> None:
+        async def hot_load_addons(event: "EventModel") -> None:
             await load_new_addon_versions(app)
+            await confirm_hot_load(event)
 
         # Scan after subscribing: catches versions installed during the startup
         EventStream.subscribe("addon.hot_load", hot_load_addons, all_nodes=True)

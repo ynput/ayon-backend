@@ -45,10 +45,13 @@ class ReplicaHeartbeat(BackgroundWorker):
             broken=broken,
         )
 
+    async def beat(self) -> None:
+        await ServerReplicas.save(self.get_info(), ttl=HEARTBEAT_TTL)
+
     async def run(self):
         while True:
             try:
-                await ServerReplicas.save(self.get_info(), ttl=HEARTBEAT_TTL)
+                await self.beat()
             except Exception:
                 log_traceback("Replica heartbeat failed")
             await asyncio.sleep(HEARTBEAT_INTERVAL)
