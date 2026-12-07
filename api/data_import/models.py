@@ -1,5 +1,6 @@
 """Data models for data import/export functionality."""
 
+import asyncio
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -651,7 +652,8 @@ class UserExportImportModel(EntityExportImport):
         preview = kwargs.get("preview", False)
 
         user = UserEntity(payload={**kwargs})
-        user.set_password(name)
+        # scrypt is slow, don't block the event loop for every imported user
+        await asyncio.to_thread(user.set_password, name)
         if not preview:
             await user.save()
 
