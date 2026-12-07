@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -20,7 +20,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets" / "app.js").write_text("app")
     monkeypatch.setattr(ayonconfig, "frontend_dir", str(tmp_path))
-    frontend.get_index.cache_clear()
+    frontend.read_index.cache_clear()
 
     app = FastAPI(redirect_slashes=False)
     app.add_exception_handler(404, not_found_handler)
@@ -29,7 +29,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     with TestClient(app) as client:
         client.app_ = app  # type: ignore[attr-defined]
         yield client
-    frontend.get_index.cache_clear()
+    frontend.read_index.cache_clear()
 
 
 def test_deep_link_serves_index(client: TestClient) -> None:
@@ -71,3 +71,22 @@ def test_unmatched_websocket_is_closed(client: TestClient) -> None:
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect("/nope"):
             pass
+
+
+def test_index_response_not_shared(client: TestClient) -> None:
+    # BaseHTTPMiddleware passes the handler's header list through by reference,
+    # so a cookie set on one index response must not reach the next one.
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def delete_cookie_when_marked(request: Request, call_next):  # type: ignore[no-untyped-def]
+        response = await call_next(request)
+        if request.headers.get("x-logged-in"):
+            response.delete_cookie("ayonPreAuth")
+        return response
+
+    frontend.init_frontend(app)
+    with TestClient(app) as c:
+        assert "set-cookie" in c.get("/", headers={"x-logged-in": "1"}).headers
+        assert "set-cookie" not in c.get("/").headers
+        assert "set-cookie" not in c.get("/login/keycloak").headers
