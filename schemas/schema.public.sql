@@ -52,9 +52,6 @@ END $$;
 DO $$ BEGIN IF to_regclass('public.projectname_idx') IS NULL THEN
   CREATE UNIQUE INDEX IF NOT EXISTS projectname_idx ON public.projects(LOWER(name));
 END IF; END $$;
-DO $$ BEGIN IF to_regclass('public.projectcode_idx') IS NULL THEN
-  CREATE UNIQUE INDEX IF NOT EXISTS projectcode_idx ON public.projects(LOWER(code));
-END IF; END $$;
 DO $$ BEGIN IF to_regclass('public.projectlabel_idx') IS NULL THEN
   CREATE UNIQUE INDEX IF NOT EXISTS projectlabel_idx ON public.projects(LOWER(label));
 END IF; END $$;
