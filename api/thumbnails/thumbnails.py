@@ -1,5 +1,3 @@
-import functools
-
 from fastapi import APIRouter, Query, Request, Response
 
 from ayon_server.api.dependencies import (
@@ -55,12 +53,13 @@ async def body_from_request(request: Request) -> bytes:
     return result
 
 
-@functools.cache
 def get_fake_thumbnail_response() -> Response:
     """Generate a "fake thumbnail" response.
 
     This function creates a FastAPI Response object containing an
     1x1 transparent png and appropriate headers.
+    Not cached: middlewares modify responses (e.g. cookies), which would
+    then leak to every later request.
     """
     response = Response(status_code=203, content=get_fake_thumbnail())
     response.headers["Content-Type"] = "image/png"

@@ -17,8 +17,8 @@ from ayon_server.graphql.resolvers.common import (
     ColumnMetadata,
     FieldInfo,
     argdesc,
-    create_child_folder_ctes,
     create_folder_access_list,
+    folder_subtree_condition,
     get_folder_fields_block,
     get_has_links_conds,
     get_product_fields_block,
@@ -43,9 +43,17 @@ from ayon_server.types import (
 from ayon_server.utils import SQLTool
 
 from .common import (
+    ARGTextSearch,
+    ARGTextSearchScope,
     ARGVisibility,
     EntityVisibility,
     build_search_conditions,
+    build_text_search,
+)
+from .featured_versions import (
+    done_statuses_cte,
+    featured_version_id,
+    featured_version_joins,
 )
 from .field_stats import (
     MetricTargetInput,
@@ -123,11 +131,6 @@ def available_joins(project_name: str) -> dict[str, str]:
             LEFT JOIN project_{project_name}.tasks AS tasks
             ON tasks.id = versions.task_id
             """,
-        # Descendants of folder_ids, resolved by create_child_folder_ctes
-        "cfi": """
-            INNER JOIN child_folder_ids AS cfi
-            ON cfi.id = products.folder_id
-            """,
         "gav": """
             INNER JOIN guest_accessible_versions AS gav
             ON gav.entity_id = versions.id
@@ -187,28 +190,6 @@ def available_joins(project_name: str) -> dict[str, str]:
                 LIMIT 1
             ) rv ON true
             """,
-        "lv": f"""
-            LEFT JOIN LATERAL (
-                SELECT id
-                FROM project_{project_name}.versions lv_inner
-                WHERE lv_inner.product_id = versions.product_id
-                AND lv_inner.version >= 0
-                ORDER BY lv_inner.creation_order DESC
-                LIMIT 1
-            ) lv ON true
-            """,
-        # Depends on the done_statuses CTE
-        "ldv": f"""
-            LEFT JOIN LATERAL (
-                SELECT v.id
-                FROM project_{project_name}.versions v
-                WHERE v.product_id = versions.product_id
-                AND v.version >= 0
-                AND v.status IN (SELECT name FROM done_statuses)
-                ORDER BY v.creation_order DESC
-                LIMIT 1
-            ) ldv ON true
-            """,
         "hv": f"""
             LEFT JOIN LATERAL (
                 SELECT
@@ -221,6 +202,7 @@ def available_joins(project_name: str) -> dict[str, str]:
                 LIMIT 1
             ) hv ON true
             """,
+        **featured_version_joins(project_name, "versions"),
     }
 
 
@@ -390,6 +372,8 @@ async def get_versions(
         str | None,
         argdesc("Fuzzy text search filter"),
     ] = None,
+    text_search: ARGTextSearch = None,
+    text_search_scope: ARGTextSearchScope = None,
     filter: Annotated[
         str | None,
         argdesc("Filter tasks using QueryFilter"),
@@ -543,9 +527,12 @@ async def get_versions(
             return VersionsConnection()
 
         if include_folder_children:
-            sql_cte.extend(create_child_folder_ctes(project_name, folder_ids))
-            # The join itself is the filter
-            joins.for_filter("cfi")
+            joins.for_filter("folder_ex")
+            sql_conditions.append(
+                await folder_subtree_condition(
+                    project_name, folder_ids, "folder_ex.path"
+                )
+            )
 
         else:
             sql_conditions.append(
@@ -565,14 +552,7 @@ async def get_versions(
         or hero_or_latest_only
         or featured_only
     ):
-        sql_cte.append(
-            f"""
-            done_statuses AS MATERIALIZED (
-                SELECT name from project_{project_name}.statuses
-                WHERE data->>'state' = 'done'
-            )
-            """
-        )
+        sql_cte.append(done_statuses_cte(project_name))
 
         joins.for_output("lv", "ldv", "hv")
 
@@ -616,25 +596,9 @@ async def get_versions(
         if not featured_only:
             return VersionsConnection()
 
-        coalesce_args = []
-        for flag in featured_only:
-            if flag == "hero":
-                joins.for_filter("hv")
-                coalesce_args.append("hv.id")
-            elif flag == "latestDone":
-                joins.for_filter("ldv")
-                coalesce_args.append("ldv.id")
-            elif flag == "latest":
-                joins.for_filter("lv")
-                coalesce_args.append("lv.id")
-            else:
-                raise BadRequestException(
-                    "Invalid featuredOnly value: "
-                    f"'{flag}'. Must be one of 'hero', 'latestDone', 'latest'."
-                )
-
-        # versions.id must equal whichever candidate wins by flag priority order
-        sql_conditions.append(f"versions.id = COALESCE({', '.join(coalesce_args)})")
+        aliases, featured_id = featured_version_id(featured_only)
+        joins.for_filter(*aliases)
+        sql_conditions.append(f"versions.id = {featured_id}")
 
     #
     # Filtering by links
@@ -710,6 +674,17 @@ async def get_versions(
             version_check=True,
         ):
             sql_conditions.append(cond)
+
+    if text_search:
+        cte, condition = await build_text_search(
+            info.context["user"],
+            project_name,
+            "version",
+            text_search,
+            text_search_scope,
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
 
     #
     # Filter
@@ -1011,10 +986,7 @@ async def get_versions(
 
     if sql_cte:
         cte = ", ".join(sql_cte)
-        # RECURSIVE (harmless for the non-recursive CTEs here) is required
-        # when folder_ids+includeFolderChildren adds create_child_folder_ctes'
-        # self-referencing CTE.
-        cte = f"WITH RECURSIVE {cte}"
+        cte = f"WITH {cte}"
     else:
         cte = ""
 

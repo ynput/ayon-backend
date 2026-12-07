@@ -28,13 +28,14 @@ from ayon_server.activities.watchers.watcher_list import get_watcher_list
 from ayon_server.entities import UserEntity
 from ayon_server.entities.core import ProjectLevelEntity
 from ayon_server.entities.project import ProjectEntity
+from ayon_server.entity_search import entity_indexer
 from ayon_server.events.eventstream import EventStream
 from ayon_server.exceptions import (
     BadRequestException,
     ForbiddenException,
     NotFoundException,
 )
-from ayon_server.helpers.hierarchy_cache import rebuild_hierarchy_cache
+from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.utils import create_uuid
@@ -228,6 +229,9 @@ async def create_activity(
                 f"Unable to create activity. Project {project_name} no longer exists"
             ) from e
 
+        if activity_type == "comment":
+            await entity_indexer.enqueue(project_name, "comment", activity_id)
+
         if files is not None:
             try:
                 await Postgres.execute(
@@ -302,7 +306,7 @@ async def create_activity(
         # Publishing reviewables must invalidate the hierarchy cache
 
         if activity_type == "reviewable":
-            await rebuild_hierarchy_cache(project_name)
+            await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
 
     # Notify the front-end about the new activity
 

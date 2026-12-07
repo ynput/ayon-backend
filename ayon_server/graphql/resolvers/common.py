@@ -1,19 +1,30 @@
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import strawberry
 from strawberry.types.arguments import StrawberryArgumentAnnotation
 
 from ayon_server.access.utils import folder_access_list
-from ayon_server.exceptions import ForbiddenException
+from ayon_server.config import ayonconfig
+from ayon_server.entities.core import attribute_library
+from ayon_server.entities.core.attrib import INHERITING_ENTITY_TYPES, resolve_attrib
+from ayon_server.entity_search.search import build_search_cte
+from ayon_server.exceptions import (
+    BadRequestException,
+    ForbiddenException,
+    ServiceUnavailableException,
+)
 from ayon_server.graphql.types import Info, PageInfo
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
-from ayon_server.utils import SQLTool
+from ayon_server.utils import SQLTool, json_dumps
 
 from .pagination import OrderBySequence, encode_cursor
+
+if TYPE_CHECKING:
+    from ayon_server.entities import UserEntity
 
 DEFAULT_PAGE_SIZE = 100
 
@@ -32,6 +43,15 @@ class EntityVisibility(Enum):
     ALL = "all"
     VISIBLE = "visible"
     HIDDEN = "hidden"
+
+
+@strawberry.enum
+class TextSearchScope(Enum):
+    FOLDER = "folder"
+    TASK = "task"
+    PRODUCT = "product"
+    VERSION = "version"
+    COMMENT = "comment"
 
 
 @strawberry.input
@@ -55,9 +75,13 @@ class ColumnMetadata:
     nested_sub_type: ColumnMetadataDataType | None = None
 
 
-def argdesc(description: str) -> StrawberryArgumentAnnotation:
+def argdesc(
+    description: str, deprecation_reason: str | None = None
+) -> StrawberryArgumentAnnotation:
     description = "\n".join([line.strip() for line in description.split("\n")])
-    return strawberry.argument(description=description)
+    return strawberry.argument(
+        description=description, deprecation_reason=deprecation_reason
+    )
 
 
 def sortdesc(sort_options: dict[str, str]) -> StrawberryArgumentAnnotation:
@@ -81,6 +105,26 @@ ARGIncludeInternalFolder = Annotated[
     bool,
     argdesc("Whether to include the AYON internal folder and its descendants"),
 ]
+ARGTextSearch = Annotated[
+    str | None,
+    argdesc(
+        """
+        Entities with a match of `textSearchScope` for all words (paths, names,
+        labels and attributes anywhere; descriptions and comments from the
+        beginning of a word). Comma separates alternatives.
+        """
+    ),
+]
+ARGTextSearchScope = Annotated[
+    list[TextSearchScope] | None,
+    argdesc(
+        """
+        Entity types searched by `textSearch`, the queried type by default.
+        Folders: folder, task, product, version, comment. Tasks: task, comment.
+        Products: product, version, comment. Versions: version, comment.
+        """
+    ),
+]
 ARGVisibility = Annotated[
     EntityVisibility,
     argdesc(
@@ -88,6 +132,16 @@ ARGVisibility = Annotated[
         "HIDDEN returns only hidden entities, ALL (default) returns both."
     ),
 ]
+
+
+def is_included(selection: Any) -> bool:
+    """Whether the @include and @skip directives of the selection keep it."""
+    directives = getattr(selection, "directives", None) or {}
+    if "skip" in directives and directives["skip"].get("if"):
+        return False
+    if "include" in directives and not directives["include"].get("if"):
+        return False
+    return True
 
 
 class FieldInfo:
@@ -114,6 +168,8 @@ class FieldInfo:
             name: str | None = None,
         ) -> Generator[str]:
             for field in fields:
+                if not is_included(field):
+                    continue
                 if hasattr(field, "name"):
                     fname = name + "." + field.name if name else field.name
                     yield fname
@@ -158,6 +214,8 @@ class FieldInfo:
         # this recursively searches the selected fields
 
         def _find_field(field, name: str) -> str | None:
+            if not is_included(field):
+                return None
             if field.name == name:
                 return field
             for selection in field.selections:
@@ -182,6 +240,42 @@ async def create_folder_access_list(root, info) -> list[str] | None:
     # if root.__class__.__name__ != "ProjectNode":
     #     return None
     return await folder_access_list(user, project_name)
+
+
+async def folder_subtree_condition(
+    project_name: str,
+    folder_ids: list[str],
+    path_column: str,
+) -> str:
+    """Condition matching rows in the given folders or below them by path.
+
+    `path_column` is the `exported_attributes.path` of the folder of the row.
+    The paths are read from the same table: it is rebuilt after the hierarchy
+    when folders move. They are inlined as constants, so postgres estimates
+    their selectivity from the column statistics. A recursive CTE of the
+    child folders has no statistics (200 rows assumed): with a LIMIT,
+    the planner then rescans all of them for every row.
+    Folders below another requested folder are already matched by it.
+    """
+    rows = await Postgres.fetch(
+        f"""
+        SELECT path FROM project_{project_name}.exported_attributes
+        WHERE folder_id IN {SQLTool.id_array(folder_ids)}
+        """
+    )
+    if not rows:
+        return "FALSE"
+    roots: set[str] = set()
+    for path in sorted(row["path"] for row in rows):
+        parts = path.split("/")
+        if not any("/".join(parts[:i]) in roots for i in range(1, len(parts) + 1)):
+            roots.add(path)
+    conds = []
+    for path in sorted(roots):
+        path = path.replace("'", "''")
+        conds.append(f"{path_column} = '{path}'")
+        conds.append(f"starts_with({path_column}, '{path}/')")
+    return f"({' OR '.join(conds)})"
 
 
 def create_child_folder_ctes(
@@ -328,8 +422,12 @@ async def resolve[R](
     last: int | None = None,
     context: dict[str, Any] | None = None,
     order_by: OrderBySequence | None = None,
+    skippable: bool = False,
 ) -> R:
-    """Return a connection object from a query."""
+    """Return a connection object from a query.
+
+    `skippable`: the query was paginated with `create_pagination(skippable=True)`.
+    """
 
     if first is not None:
         count = first
@@ -338,9 +436,25 @@ async def resolve[R](
     else:
         count = first = DEFAULT_PAGE_SIZE
 
+    # Label the statement: database monitoring truncates the query text,
+    # so the resolver has to be recognizable from its first characters
+    label = (node_type if node_type is not None else edge_type).__name__
+    query = f"/* graphql {label} */ {query}"
+
+    # fetch, not iterate: reading through a cursor keeps postgres from
+    # running the query in parallel, and the query is limited to a page anyway.
+    try:
+        records = await Postgres.fetch(
+            query, timeout=ayonconfig.postgres_read_timeout or None
+        )
+    except TimeoutError:
+        raise ServiceUnavailableException("Database query timed out")
+
     edges: list[Any] = []
-    # Now execute the original query for the actual data
-    async for record in Postgres.iterate(query):
+    last_cursor: str | None = None
+    read = 0
+    for record in records:
+        read += 1
         # Create a standard dictionary from the record
         record_dict = dict(record)
 
@@ -352,6 +466,7 @@ async def resolve[R](
         for i, _ in enumerate(order_by or []):
             cdata.append(record_dict.pop(f"cursor_{i}"))
         cursor = encode_cursor(cdata)
+        last_cursor = cursor
 
         if node_type is not None:
             try:
@@ -383,16 +498,21 @@ async def resolve[R](
     start_cursor = None
     end_cursor = None
 
+    # Rows skipped above (ForbiddenException) leave the page short of edges:
+    # another page may follow when rows were left unread or the query
+    # returned all the rows it asked for, and it starts after the last row read.
+    limit = count * 2 if skippable else count
+    has_more = read < len(records) or len(records) >= limit
     if first:
-        has_next_page = len(edges) >= first
+        has_next_page = has_more
         has_previous_page = False  # TODO
         start_cursor = edges[0].cursor if edges else None
-        end_cursor = edges[-1].cursor if edges else None
+        end_cursor = last_cursor
     elif last:
         has_next_page = False  # TODO
-        has_previous_page = len(edges) >= last
+        has_previous_page = has_more
         start_cursor = edges[0].cursor if edges else None
-        end_cursor = edges[-1].cursor if edges else None
+        end_cursor = last_cursor
         # edges.reverse()
 
     page_info = PageInfo(
@@ -417,11 +537,15 @@ def get_has_links_conds(
     if filter == HasLinksFilter.OUT:
         return [f"{id_field} IN (SELECT input_id FROM project_{project_name}.links)"]
     if filter == HasLinksFilter.ANY:
+        # EXISTS, not IN: under OR postgres cannot turn IN into a semi-join
+        # and rescans the whole links table for every candidate row
+        # (unless the list happens to fit in work_mem).
+        links = f"SELECT 1 FROM project_{project_name}.links AS l"
         return [
             f"""
             (
-            {id_field} IN (SELECT input_id FROM project_{project_name}.links) OR
-            {id_field} IN (SELECT output_id FROM project_{project_name}.links)
+            EXISTS ({links} WHERE l.input_id = {id_field}) OR
+            EXISTS ({links} WHERE l.output_id = {id_field})
             )"""
         ]
     if filter == HasLinksFilter.BOTH:
@@ -429,7 +553,87 @@ def get_has_links_conds(
             f"{id_field} IN (SELECT output_id FROM project_{project_name}.links)",
             f"{id_field} IN (SELECT input_id FROM project_{project_name}.links)",
         ]
+    if filter == HasLinksFilter.NONE:
+        links = f"SELECT 1 FROM project_{project_name}.links AS l"
+        return [
+            f"NOT EXISTS ({links} WHERE l.input_id = {id_field})",
+            f"NOT EXISTS ({links} WHERE l.output_id = {id_field})",
+        ]
     raise ValueError("Wrong has_links value")
+
+
+@dataclass
+class ResolvedAttribExpression:
+    """Resolve a single JSON value, or the full object when no name is given."""
+
+    values: dict[str, str]
+
+    def __call__(self, name: str | None = None) -> str:
+        if name is not None:
+            return self.values.get(name, "NULL::jsonb")
+        if not self.values:
+            return "'{}'::jsonb"
+        rows = []
+        for name, value in self.values.items():
+            key = name.replace("'", "''")
+            rows.append(f"('{key}', {value})")
+        # Only drop top-level missing values, not nested JSON nulls.
+        return (
+            "(SELECT COALESCE(jsonb_object_agg(key, value) "
+            "FILTER (WHERE value IS NOT NULL), '{}'::jsonb) "
+            f"FROM (VALUES {', '.join(rows)}) AS resolved_attrib(key, value))"
+        )
+
+    def __str__(self) -> str:
+        return self()
+
+
+def get_resolved_attrib_expression(
+    entity_type: str,
+    own: str,
+    *,
+    inherited: str | None = None,
+    project: str | None = None,
+    overrides: str | None = None,
+    list_attributes: Iterable[str] = (),
+) -> ResolvedAttribExpression:
+    """SQL equivalent of resolve_attrib(). Inputs are trusted SQL expressions.
+
+    List items may override entity values. List-defined attributes are own-only,
+    even when their names also exist in the entity's attribute definitions.
+    """
+    defined = {attr["name"] for attr in attribute_library[entity_type]}
+    list_names = set(list_attributes)
+    defaults = resolve_attrib(entity_type, None).values
+    values = {}
+
+    def literal(value: str) -> str:
+        return "'" + value.replace("'", "''") + "'"
+
+    for name in sorted(defined | list_names):
+        key = literal(name)
+        layers = []
+        if overrides is not None:
+            layers.append(f"NULLIF(({overrides})->{key}, 'null'::jsonb)")
+        # A list-defined attribute can preserve a stored entity JSON null,
+        # just as EntityListItemEdge._entity_values does.
+        own_value = f"({own})->{key}"
+        if name not in list_names:
+            own_value = f"NULLIF({own_value}, 'null'::jsonb)"
+        layers.append(own_value)
+        if name not in list_names:
+            if (
+                entity_type in INHERITING_ENTITY_TYPES
+                and name in attribute_library.inheritable
+            ):
+                for layer in (inherited, project):
+                    if layer is not None:
+                        layers.append(f"NULLIF(({layer})->{key}, 'null'::jsonb)")
+            if name in defaults:
+                layers.append(f"{literal(json_dumps(defaults[name]))}::jsonb")
+        value = f"COALESCE({', '.join(layers)})" if len(layers) > 1 else layers[0]
+        values[name] = value
+    return ResolvedAttribExpression(values)
 
 
 def build_search_conditions(
@@ -474,3 +678,49 @@ def build_search_conditions(
         return f"({SQLTool.conditions(t1_conds, 'OR', add_where=False)})"
 
     return None
+
+
+# Search rows carry the ids of the entities they belong to (see entity_search)
+TEXT_SEARCH_SCOPES = {
+    "folder": ["folder", "task", "product", "version", "comment"],
+    "task": ["task", "comment"],
+    "product": ["product", "version", "comment"],
+    "version": ["version", "comment"],
+}
+
+
+async def build_text_search(
+    user: "UserEntity",
+    project_name: str,
+    entity_type: str,
+    text: str,
+    scope: Iterable[TextSearchScope | str] | None,
+) -> tuple[str, str]:
+    """Return the CTE and the condition selecting entities by textSearch.
+
+    The access to the returned entities is applied by the resolver
+    conditions, `build_search_cte` leaves out hits the user cannot read,
+    so they cannot reveal their texts through the entity they belong to.
+    A text without searchable words matches nothing.
+    """
+    allowed = TEXT_SEARCH_SCOPES[entity_type]
+    # GraphQL passes enum members, REST passes their values
+    entity_types = [
+        item.value if isinstance(item, TextSearchScope) else item
+        for item in scope or [entity_type]
+    ]
+    if unknown := set(entity_types) - set(allowed):
+        raise BadRequestException(
+            f"Unknown textSearchScope for {entity_type}s: {sorted(unknown)}"
+            f" (use {', '.join(allowed)})"
+        )
+
+    cte = await build_search_cte(
+        user, project_name, text, entity_types=entity_types, limit=None
+    )
+    if not cte:
+        cte = f"SELECT NULL::uuid AS {entity_type}_id WHERE FALSE"
+    return (
+        f"text_search_hits AS ({cte})",
+        f"{entity_type}s.id IN (SELECT {entity_type}_id FROM text_search_hits)",
+    )

@@ -91,6 +91,23 @@ class AyonConfig(BaseModel):
         description="Redis keys prefix",
     )
 
+    redis_pool_size: int = Field(
+        100,
+        gt=0,
+        description=(
+            "Maximum number of Redis connections per server process. "
+            "When all of them are in use, requests wait for a free one."
+        ),
+        examples=[100],
+    )
+
+    redis_pool_timeout: int = Field(
+        20,
+        gt=0,
+        description="Seconds to wait for a free Redis connection before failing",
+        examples=[20],
+    )
+
     postgres_url: str = Field(
         default="postgres://ayon:ayon@postgres/ayon",
         description="Connection string for Postgres.",
@@ -109,9 +126,24 @@ class AyonConfig(BaseModel):
         examples=[20],
     )
 
+    postgres_read_timeout: int = Field(
+        120,
+        ge=0,
+        description="Statement timeout in seconds for streamed read queries. ",
+        examples=[120],
+    )
+
     session_ttl: int = Field(
         default=72 * 3600,
         description="Session lifetime in seconds",
+    )
+
+    trusted_proxy_hops: int = Field(
+        default=1,
+        ge=0,
+        description="Number of reverse proxies in front of the server. "
+        "The client IP is taken from X-Forwarded-For this many entries "
+        "from the end. Set to 0 when the server is accessed directly.",
     )
 
     disable_check_session_ip: bool = Field(

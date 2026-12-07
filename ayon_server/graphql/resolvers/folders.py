@@ -26,6 +26,8 @@ from .common import (
     ARGIds,
     ARGIncludeInternalFolder,
     ARGLast,
+    ARGTextSearch,
+    ARGTextSearchScope,
     ARGVisibility,
     AttributeFilterInput,
     ColumnMetadata,
@@ -33,9 +35,11 @@ from .common import (
     FieldInfo,
     argdesc,
     build_search_conditions,
+    build_text_search,
     create_child_folder_ctes,
     create_folder_access_list,
     get_has_links_conds,
+    get_resolved_attrib_expression,
     resolve,
     sortdesc,
 )
@@ -57,6 +61,10 @@ from .sorting import (
     get_folder_types_sort_case,
     get_status_sort_case,
 )
+
+# An array rather than IN (SELECT ...): the planner cannot estimate the size of
+# the recursive CTE and may pick a nested loop that rescans it for every folder.
+IN_CHILD_FOLDERS = "folders.id = ANY (ARRAY(SELECT id FROM child_folder_ids))"
 
 SORT_OPTIONS = {
     "name": "folders.name",
@@ -123,19 +131,31 @@ async def get_folders(
         bool | None, argdesc("Whether to filter by folders with tasks")
     ] = None,
     has_links: ARGHasLinks = None,
-    search: Annotated[str | None, argdesc("Fuzzy text search filter")] = None,
+    search: Annotated[
+        str | None,
+        argdesc("Fuzzy text search filter", "Use `textSearch`"),
+    ] = None,
     filter: Annotated[str | None, argdesc("Filter folders using QueryFilter")] = None,
     task_filter: Annotated[str | None, argdesc("Filter folders by tasks")] = None,
-    task_search: Annotated[str | None, argdesc("Fuzzy search folders by tasks")] = None,
+    task_search: Annotated[
+        str | None,
+        argdesc(
+            "Fuzzy search folders by tasks",
+            "Use `textSearch` with `textSearchScope: [TASK]`",
+        ),
+    ] = None,
     global_search: Annotated[
         str | None,
         argdesc(
             """
             Fuzzy text search matching folders by their own fields
             or by any of their tasks (same as the REST folder search)
-            """
+            """,
+            "Use `textSearch` with `textSearchScope: [FOLDER, TASK]`",
         ),
     ] = None,
+    text_search: ARGTextSearch = None,
+    text_search_scope: ARGTextSearchScope = None,
     include_parents: Annotated[
         bool,
         argdesc(
@@ -191,9 +211,7 @@ async def get_folders(
         ON folders.id = hierarchy.id
         """,
     ]
-    sql_group_by = ["folders.id", "pr.attrib", "ex.attrib", "hierarchy.path"]
     sql_conditions = []
-    sql_having = []
     # joins that filter the result (not just add columns)
     sql_filter_joins = []
     # conditions that also apply to parents added by include_parents
@@ -205,33 +223,32 @@ async def get_folders(
             f"hierarchy.path like ANY ('{{ {','.join(access_list)} }}')"
         )
 
-    # We need to use children-join
-    if (has_children is not None) or fields.has_any("childount", "hasChildren"):
-        sql_columns.append("COUNT(children.id) AS child_count")
-        sql_joins.append(
-            f"""
-            LEFT JOIN project_{project_name}.folders AS children
-            ON folders.id = children.parent_id
-            """
+    # Direct children / products / tasks of a folder.
+    # Correlated subqueries rather than joins: joining all three multiplies
+    # the rows of a folder (children x products x tasks), which is slow
+    # and makes every count wrong.
+    child_sources = {
+        "children": ("folders", "parent_id"),
+        "products": ("products", "folder_id"),
+        "tasks": ("tasks", "folder_id"),
+    }
+
+    def children_of(kind: str) -> str:
+        table, column = child_sources[kind]
+        return f"FROM project_{project_name}.{table} AS c WHERE c.{column} = folders.id"
+
+    if fields.has_any("childCount", "hasChildren"):
+        sql_columns.append(
+            f"(SELECT COUNT(*) {children_of('children')}) AS child_count"
         )
 
-    if (has_products is not None) or fields.has_any("productCount", "hasProducts"):
-        sql_columns.append("COUNT(products.id) AS product_count")
-        sql_joins.append(
-            f"""
-            LEFT JOIN project_{project_name}.products AS products
-            ON folders.id = products.folder_id
-            """
+    if fields.has_any("productCount", "hasProducts"):
+        sql_columns.append(
+            f"(SELECT COUNT(*) {children_of('products')}) AS product_count"
         )
 
-    if (has_tasks is not None) or fields.has_any("taskCount", "hasTasks"):
-        sql_columns.append("COUNT(tasks.id) AS task_count")
-        sql_joins.append(
-            f"""
-            LEFT JOIN project_{project_name}.tasks AS tasks
-            ON folders.id = tasks.folder_id
-            """
-        )
+    if fields.has_any("taskCount", "hasTasks"):
+        sql_columns.append(f"(SELECT COUNT(*) {children_of('tasks')}) AS task_count")
 
     # Total count fields (for delete info). Only computed when ids filter
     # is provided to prevent expensive full-project scans.
@@ -290,109 +307,70 @@ async def get_folders(
             )
 
     if fields.any_endswith("hasReviewables"):
-        sql_cte.append(
+        sql_columns.append(
             f"""
-            reviewables AS (
-                SELECT p.folder_id AS folder_id
-                FROM project_{project_name}.activity_feed af
+            EXISTS (
+                SELECT 1 FROM project_{project_name}.products p
                 INNER JOIN project_{project_name}.versions v
+                ON v.product_id = p.id
+                INNER JOIN project_{project_name}.activity_feed af
                 ON af.entity_id = v.id
                 AND af.entity_type = 'version'
-                AND  af.activity_type = 'reviewable'
-                INNER JOIN project_{project_name}.products p
-                ON p.id = v.product_id
-            )
+                AND af.activity_type = 'reviewable'
+                WHERE p.folder_id = folders.id
+                OFFSET 0
+            ) AS has_reviewables
             """
         )
-
-        sql_columns.append("(r.folder_id IS NOT NULL)::BOOLEAN AS has_reviewables")
-
-        sql_joins.append(
-            """
-            LEFT JOIN reviewables r
-            ON r.folder_id = folders.id
-            """
-        )
-
-        sql_group_by.append("r.folder_id")
 
     if fields.any_endswith("hasVersions"):
-        sql_columns.append("(fwv.ancestor_id IS NOT NULL)::BOOLEAN AS has_versions")
-
-        sql_cte.extend(
-            [
-                f"""
-            folder_closure AS (
-                SELECT id AS ancestor_id, id AS descendant_id
-                FROM project_{project_name}.folders
-                UNION ALL
-                SELECT fc.ancestor_id, f.id AS descendant_id
-                FROM folder_closure fc
-                JOIN project_{project_name}.folders f
-                ON f.parent_id = fc.descendant_id
-            )
-            """,
-                f"""
-            folder_with_versions AS (
-                SELECT DISTINCT fc.ancestor_id
-                FROM folder_closure fc
-                JOIN project_{project_name}.products p ON p.folder_id = fc.descendant_id
+        # Recursive: true when the folder or any of its descendants has a version
+        sql_columns.append(
+            f"""
+            EXISTS (
+                WITH RECURSIVE subtree AS (
+                    SELECT folders.id
+                    UNION ALL
+                    SELECT f.id
+                    FROM project_{project_name}.folders f
+                    JOIN subtree s ON f.parent_id = s.id
+                )
+                SELECT 1 FROM subtree s
+                JOIN project_{project_name}.products p ON p.folder_id = s.id
                 JOIN project_{project_name}.versions v ON v.product_id = p.id
-            )
-            """,
-            ]
-        )
-
-        sql_joins.append(
-            """
-            LEFT JOIN folder_with_versions fwv
-            ON fwv.ancestor_id = folders.id
+                OFFSET 0
+            ) AS has_versions
             """
         )
-
-        sql_group_by.append("fwv.ancestor_id")
 
     if fields.any_endswith("latestComments"):
-        sql_cte.append(
+        sql_columns.append(
             f"""
-            comments AS (
-                SELECT
-                    entity_id,
-                    json_agg(
-                        json_build_object(
-                            'activity_id', activity_id,
-                            'body', body,
-                            'author', author,
-                            'created_at', created_at
-                        )
-                        ORDER BY created_at DESC
-                    ) AS comments
+            (
+                SELECT json_agg(
+                    json_build_object(
+                        'activity_id', activity_id,
+                        'body', body,
+                        'author', author,
+                        'created_at', created_at
+                    )
+                    ORDER BY created_at DESC
+                )
                 FROM (
                     SELECT
                         activity_id,
-                        entity_id,
                         body,
                         activity_data->>'author' AS author,
-                        created_at,
-                        row_number() OVER (
-                            PARTITION BY entity_id
-                            ORDER BY created_at DESC
-                        ) AS rn
+                        created_at
                     FROM project_{project_name}.activity_feed
                     WHERE activity_type = 'comment'
                     AND entity_type = 'folder'
                     AND reference_type = 'origin'
+                    AND entity_id = folders.id
+                    ORDER BY created_at DESC
+                    LIMIT 5
                 ) x
-                WHERE rn <= 5
-                GROUP BY entity_id
-            )
-            """
-        )
-        sql_columns.append("MIN(c.comments::text) AS latest_comments")
-        sql_joins.append(
-            """
-            LEFT JOIN comments c
-            ON c.entity_id = folders.id
+            )::text AS latest_comments
             """
         )
 
@@ -406,7 +384,7 @@ async def get_folders(
 
         if include_folder_children:
             sql_cte.extend(create_child_folder_ctes(project_name, ids))
-            scope_conditions.append("folders.id IN (SELECT id FROM child_folder_ids)")
+            scope_conditions.append(IN_CHILD_FOLDERS)
 
         else:
             scope_conditions.append(f"folders.id IN {SQLTool.id_array(ids)}")
@@ -427,7 +405,7 @@ async def get_folders(
             sql_cte.extend(
                 create_child_folder_ctes(project_name, parent_ids, include_self=False)
             )
-            scope_conditions.append("folders.id IN (SELECT id FROM child_folder_ids)")
+            scope_conditions.append(IN_CHILD_FOLDERS)
         else:
             pids_set: set[str | None] = set(parent_ids)
             lconds = []
@@ -469,18 +447,15 @@ async def get_folders(
         validate_name_list(tags)
         sql_conditions.append(f"tags @> {SQLTool.array(tags, curly=True)}")
 
-    if has_products is not None:
-        sql_having.append(
-            "COUNT(products.id) > 0" if has_products else "COUNT(products.id) = 0"
-        )
-
-    if has_children is not None:
-        sql_having.append(
-            "COUNT(children.id) > 0" if has_children else "COUNT(children.id) = 0"
-        )
-
-    if has_tasks is not None:
-        sql_having.append("COUNT(tasks.id) > 0" if has_tasks else "COUNT(tasks.id) = 0")
+    for kind, wanted in (
+        ("products", has_products),
+        ("children", has_children),
+        ("tasks", has_tasks),
+    ):
+        if wanted is not None:
+            sql_conditions.append(
+                f"{'' if wanted else 'NOT '}EXISTS (SELECT 1 {children_of(kind)})"
+            )
 
     if has_links is not None:
         sql_conditions.extend(
@@ -497,6 +472,9 @@ async def get_folders(
         path_ex = path_ex.replace("'", "''")
         sql_conditions.append(f"'/' || hierarchy.path ~ '{path_ex}'")
 
+    folder_attrib_exp = get_resolved_attrib_expression(
+        "folder", "folders.attrib", inherited="ex.attrib", project="pr.attrib"
+    )
     if attributes:
         for attribute_input in attributes:
             if not attribute_library.is_valid("folder", attribute_input.name):
@@ -504,8 +482,8 @@ async def get_folders(
             values = [v.replace("'", "''") for v in attribute_input.values]
             sql_conditions.append(
                 f"""
-                (pr.attrib || coalesce(ex.attrib, '{{}}'::jsonb ) || folders.attrib)
-                ->>'{attribute_input.name}' IN {SQLTool.array(values)}
+                ({folder_attrib_exp(attribute_input.name)})
+                #>> '{{}}' IN {SQLTool.array(values)}
                 """
             )
 
@@ -520,12 +498,20 @@ async def get_folders(
             """
         )
 
+    # `search`, `task_search` and `global_search` are deprecated
     if search:
         if cond := build_search_conditions(
             search,
             ["folders.name", "folders.label", "hierarchy.path"],
         ):
             sql_conditions.append(cond)
+
+    if text_search:
+        cte, condition = await build_text_search(
+            info.context["user"], project_name, "folder", text_search, text_search_scope
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
 
     #
     # Filter
@@ -555,7 +541,7 @@ async def get_folders(
             column_whitelist=column_whitelist,
             table_prefix="folders",
             column_map={
-                "attrib": "(pr.attrib || coalesce(ex.attrib, '{}'::jsonb ) || folders.attrib)",  # noqa: E501
+                "attrib": folder_attrib_exp,
             },
         ):
             sql_conditions.append(fcond)
@@ -588,7 +574,9 @@ async def get_folders(
                 column_whitelist=column_whitelist,
                 table_prefix="tasks",
                 column_map={
-                    "attrib": "(coalesce(ex.attrib, '{}'::jsonb ) || tasks.attrib)"
+                    "attrib": get_resolved_attrib_expression(
+                        "task", "tasks.attrib", inherited="ex.attrib"
+                    )
                 },
             ):
                 task_conditions.append(tfilter)
@@ -657,7 +645,7 @@ async def get_folders(
                 """
             )
 
-    if include_parents and (sql_conditions or sql_having or sql_filter_joins):
+    if include_parents and (sql_conditions or sql_filter_joins):
         # Resolve the matching folders first, then add their ancestors.
         # Ancestors only have to satisfy the scope conditions, not the filters.
         sql_cte.append(
@@ -667,8 +655,6 @@ async def get_folders(
                 FROM project_{project_name}.folders AS folders
                 {" ".join(sql_joins + sql_filter_joins)}
                 {SQLTool.conditions(scope_conditions + sql_conditions)}
-                GROUP BY {",".join(sql_group_by)}
-                {SQLTool.conditions(sql_having).replace("WHERE", "HAVING", 1)}
             )
             """
         )
@@ -687,7 +673,6 @@ async def get_folders(
             """
         )
         sql_conditions = ["folders.id IN (SELECT id FROM matched_with_parents)"]
-        sql_having = []
         sql_filter_joins = []
 
     sql_conditions = scope_conditions + sql_conditions
@@ -711,8 +696,7 @@ async def get_folders(
             columns.append(SORT_OPTIONS[sort_key])
         elif sort_key.startswith("attrib."):
             attr_name = sort_key[7:]
-            exp = "(coalesce(ex.attrib, '{}'::JSONB) || folders.attrib)"
-            attr_case = await get_attrib_sort_case(attr_name, exp)
+            attr_case = await get_attrib_sort_case(attr_name, folder_attrib_exp)
             columns.append(attr_case)
         else:
             raise ValueError(f"Invalid sort_by value: {sort_key}")
@@ -785,8 +769,7 @@ async def get_folders(
             nested_sub_type="string",
         ),
     ]
-    if cte:
-        # has_reviewable only calculated in cte
+    if fields.any_endswith("hasReviewables"):
         columns_metadata.append(ColumnMetadata("has_reviewables", "bool"))
 
     stats_select_clause = None
@@ -816,8 +799,6 @@ async def get_folders(
         FROM project_{project_name}.folders AS folders
         {" ".join(sql_joins)}
         {SQLTool.conditions(sql_conditions)}
-        GROUP BY {",".join(sql_group_by)}
-        {SQLTool.conditions(sql_having).replace("WHERE", "HAVING", 1)}
         {ordering}
         {raw_data_end}
     """

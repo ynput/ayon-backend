@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import shutil
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -91,8 +92,70 @@ def get_addon_info_from_package_yaml(manifest_data: str) -> AddonZipInfo:
     )
 
 
+class AddonArchive:
+    """Read-only access to an addon archive (zip or tar, optionally compressed)
+
+    The format is detected from the file content, not from the extension,
+    because uploaded and downloaded archives are stored without one.
+    """
+
+    def __init__(self, path: str):
+        self._zip: zipfile.ZipFile | None = None
+        self._tar: tarfile.TarFile | None = None
+        # tar first: is_zipfile() is also true for a plain tar that ends with a zip
+        if tarfile.is_tarfile(path):
+            self._tar = tarfile.open(path, "r:*")
+        elif zipfile.is_zipfile(path):
+            self._zip = zipfile.ZipFile(path, "r")
+        else:
+            raise UnsupportedAddonException(
+                "Unsupported archive format. Use zip or tar (gz, bz2, xz)"
+            )
+
+    def __enter__(self) -> "AddonArchive":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        if self._zip is not None:
+            self._zip.close()
+        if self._tar is not None:
+            self._tar.close()
+
+    def read(self, name: str) -> bytes | None:
+        """Return the content of a top-level file, or None if it does not exist"""
+        if self._zip is not None:
+            if name not in self._zip.namelist():
+                return None
+            return self._zip.read(name)
+
+        if self._tar is None:
+            return None
+        # tar archives created with `tar -cf x.tar .` prefix members with "./"
+        for member in reversed(self._tar.getmembers()):
+            if member.isfile() and member.name.removeprefix("./") == name:
+                fileobj = self._tar.extractfile(member)
+                return fileobj.read() if fileobj else None
+        return None
+
+    def extract_all(self, target_dir: str) -> None:
+        if self._zip is not None:
+            for member in self._zip.infolist():
+                extracted_path = self._zip.extract(member, target_dir)
+
+                # Preserve the file permissions
+                original_mode = member.external_attr >> 16
+                if original_mode:
+                    os.chmod(extracted_path, original_mode)
+            return
+
+        assert self._tar is not None
+        # "data" filter rejects absolute paths, path traversal, links pointing
+        # outside the target and special files, while keeping file permissions
+        self._tar.extractall(target_dir, filter="data")
+
+
 def get_addon_zip_info(path: str) -> AddonZipInfo:
-    """Returns the addon name and version from the zip file"""
+    """Returns the addon name and version from the addon archive"""
     zip_info: AddonZipInfo | None = None
     PARSERS = [
         ("manifest.json", get_addon_info_from_manifest),
@@ -100,15 +163,12 @@ def get_addon_zip_info(path: str) -> AddonZipInfo:
         ("package.yml", get_addon_info_from_package_yaml),
         ("package.py", get_addon_info_from_package_py),
     ]
-    with zipfile.ZipFile(path, "r") as zip_ref:
-        names = zip_ref.namelist()
-
+    with AddonArchive(path) as archive:
         for manifest_name, parser in PARSERS:
-            if manifest_name in names:
-                with zip_ref.open(manifest_name) as manifest_file:
-                    manifest = manifest_file.read().decode("utf-8")
-                    zip_info = parser(manifest)
-                    break
+            manifest_data = archive.read(manifest_name)
+            if manifest_data is not None:
+                zip_info = parser(manifest_data.decode("utf-8"))
+                break
 
     # If no manifest was found, raise an exception
 
@@ -121,7 +181,7 @@ def get_addon_zip_info(path: str) -> AddonZipInfo:
         conditions = ayon_version.split(",")
         for condition in conditions:
             condition = condition.strip()
-            if not semver.match(ayon_version, condition):
+            if not semver.Version.parse(ayon_version).match(condition):
                 raise UnsupportedAddonException(
                     f"Ayon version {ayon_version} is not supported by this addon"
                 )
@@ -130,50 +190,36 @@ def get_addon_zip_info(path: str) -> AddonZipInfo:
     return zip_info
 
 
-def unpack_addon_sync(zip_info: AddonZipInfo) -> None:
+def unpack_addon_sync(zip_info: AddonZipInfo) -> bool:
+    """Unpack the addon, return True if it replaced an existing version"""
     zip_path = zip_info.zip_path
     assert zip_path is not None, "zip_path is not set"
     addon_root_dir = ayonconfig.addons_dir
     os.makedirs(addon_root_dir, exist_ok=True)
     target_dir = os.path.join(addon_root_dir, zip_info.name, zip_info.version)
 
-    with tempfile.TemporaryDirectory(dir=addon_root_dir) as tmpdirname:
-        with zipfile.ZipFile(zip_path, "r") as zip_ref:
-            for member in zip_ref.infolist():
-                extracted_path = zip_ref.extract(member, tmpdirname)
+    # Hidden, so the addon scans skip it. In the addons root, so the final
+    # move is an atomic rename and a version never appears half-copied.
+    with tempfile.TemporaryDirectory(dir=addon_root_dir, prefix=".") as tmpdirname:
+        extracted_dir = os.path.join(tmpdirname, "addon")
+        with AddonArchive(zip_path) as archive:
+            # rez packages don't have the 'addon' directory
+            archive.extract_all(extracted_dir if zip_info.is_rez else tmpdirname)
 
-                # Preserve the file permissions
-                original_mode = member.external_attr >> 16
-                if original_mode:
-                    os.chmod(extracted_path, original_mode)
-
-        if os.path.isdir(target_dir):
+        replaced = os.path.isdir(target_dir)
+        if replaced:
             logger.info(f"Removing existing addon {zip_info.name} {zip_info.version}")
             shutil.rmtree(target_dir)
 
-        # move the extracted files to the target directory
-        if zip_info.is_rez:
-            # rez packages don't have 'addon' directory, we need to move all files
-            # from the temp directory to the target directory
-
-            for root, dirs, files in os.walk(tmpdirname):
-                for file in files:
-                    source_file = os.path.join(root, file)
-                    target_file = os.path.join(
-                        target_dir, os.path.relpath(source_file, tmpdirname)
-                    )
-                    os.makedirs(os.path.dirname(target_file), exist_ok=True)
-                    shutil.move(source_file, target_file)
-
-            # and remove the temp directory
-            shutil.rmtree(tmpdirname)
-
-        else:
-            shutil.move(os.path.join(tmpdirname, "addon"), target_dir)
+        os.makedirs(os.path.dirname(target_dir), exist_ok=True)
+        shutil.move(extracted_dir, target_dir)
+    return replaced
 
 
-async def unpack_addon(event_id: str, zip_info: AddonZipInfo):
+async def unpack_addon(event_id: str, zip_info: AddonZipInfo) -> bool | None:
     """Unpack the addon from the zip file and install it
+
+    Returns True if it replaced an existing version, None if it failed.
 
     Unpacking is done in a separate thread to avoid blocking the main thread
     (unzipping is a synchronous operation and it is also cpu-bound)
@@ -196,7 +242,7 @@ async def unpack_addon(event_id: str, zip_info: AddonZipInfo):
     try:
         with ThreadPoolExecutor() as executor:
             task = loop.run_in_executor(executor, unpack_addon_sync, zip_info)
-            await asyncio.gather(task)
+            (replaced,) = await asyncio.gather(task)
     except Exception as e:
         logger.error(f"Error while unpacking addon: {e}")
         await EventStream.update(
@@ -206,11 +252,12 @@ async def unpack_addon(event_id: str, zip_info: AddonZipInfo):
             sender="background-installer",
             sender_type="system",
         )
-
-    try:
-        os.remove(zip_path)
-    except Exception as e:
-        logger.error(f"Error while removing zip file: {e}")
+        return None
+    finally:
+        try:
+            os.remove(zip_path)
+        except Exception as e:
+            logger.error(f"Error while removing zip file: {e}")
 
     await EventStream.update(
         event_id,
@@ -219,10 +266,11 @@ async def unpack_addon(event_id: str, zip_info: AddonZipInfo):
         sender="background-installer",
         sender_type="system",
     )
+    return replaced
 
 
-async def install_addon_from_url(event_id: str, url: str) -> AddonZipInfo:
-    """Download the addon zip file from the URL and install it"""
+async def install_addon_from_url(event_id: str, url: str) -> tuple[AddonZipInfo, bool]:
+    """Download and install the addon, return it and whether it replaced one"""
 
     log_url = shorten_url_string(url, 50)
 
@@ -271,7 +319,8 @@ async def install_addon_from_url(event_id: str, url: str) -> AddonZipInfo:
 
         # Get the addon name and version from the zip file
 
-        zip_info = get_addon_zip_info(zip_path)
+        # in a thread: listing a compressed tar reads the whole archive
+        zip_info = await asyncio.to_thread(get_addon_zip_info, zip_path)
         zip_info.url = url
         await EventStream.update(
             event_id,
@@ -293,7 +342,7 @@ async def install_addon_from_url(event_id: str, url: str) -> AddonZipInfo:
                 unpack_addon_sync,
                 zip_info,
             )
-            await asyncio.gather(task)
+            (replaced,) = await asyncio.gather(task)
 
     await EventStream.update(
         event_id,
@@ -303,4 +352,4 @@ async def install_addon_from_url(event_id: str, url: str) -> AddonZipInfo:
         sender_type="system",
     )
 
-    return zip_info
+    return zip_info, replaced

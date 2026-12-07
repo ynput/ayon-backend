@@ -11,12 +11,12 @@ from ayon_server.sqlfilter import (
 
 
 def test_like_on_attribute():
-    condition = QueryCondition(key="attrib.note", operator="like", value="foo")
+    condition = QueryCondition(key="attrib.note", operator="like", value="%foo%")
     assert build_condition(condition) == "(attrib->>'note') ILIKE '%foo%'"
 
 
 def test_notlike_on_attribute_keeps_missing_values():
-    condition = QueryCondition(key="attrib.note", operator="notlike", value="foo")
+    condition = QueryCondition(key="attrib.note", operator="notlike", value="%foo%")
     assert (
         build_condition(condition)
         == "NOT coalesce((attrib->>'note') ILIKE '%foo%', FALSE)"
@@ -24,7 +24,7 @@ def test_notlike_on_attribute_keeps_missing_values():
 
 
 def test_notlike_on_column():
-    condition = QueryCondition(key="name", operator="notlike", value="foo")
+    condition = QueryCondition(key="name", operator="notlike", value="%foo%")
     assert (
         build_condition(condition, table_prefix="tasks")
         == "NOT coalesce((tasks.name) ILIKE '%foo%', FALSE)"
@@ -38,7 +38,7 @@ def test_notlike_operator_spelling(operator: str):
 
 
 def test_notlike_escapes_quotes():
-    condition = QueryCondition(key="attrib.note", operator="notlike", value="it's")
+    condition = QueryCondition(key="attrib.note", operator="notlike", value="%it's%")
     assert "ILIKE '%it''s%'" in build_condition(condition)
 
 
@@ -52,8 +52,8 @@ def test_notlike_conditions_in_filter():
     f = QueryFilter(
         operator="and",
         conditions=[
-            QueryCondition(key="attrib.note", operator="notlike", value="a"),
-            QueryCondition(key="attrib.note", operator="notlike", value="b"),
+            QueryCondition(key="attrib.note", operator="notlike", value="%a%"),
+            QueryCondition(key="attrib.note", operator="notlike", value="%b%"),
         ],
     )
     assert build_filter(f) == (
@@ -62,60 +62,151 @@ def test_notlike_conditions_in_filter():
     )
 
 
-@pytest.mark.parametrize("operator", ["like", "notlike"])
-@pytest.mark.parametrize("key", ["attrib.description", "attrib/description"])
-def test_description_matching_removes_markdown_escapes(operator, key):
-    condition = QueryCondition(key=key, operator=operator, value="foo_bar")
-    column = r"regexp_replace(attrib->>'description', '\\([[:punct:]])', '\1', 'g')"
-    expected = f"({column}) ILIKE " r"'%foo\_bar%'"
-    if operator == "notlike":
-        expected = f"NOT coalesce({expected}, FALSE)"
-    assert build_condition(condition) == expected
+def test_description_matching_resolves_only_description():
+    from ayon_server.graphql.resolvers.common import get_resolved_attrib_expression
 
-
-def test_description_matching_with_mapped_attributes():
     condition = QueryCondition(
-        key="attrib.description", operator="like", value="foo_bar"
+        key="attrib.description", operator="like", value="%world%"
     )
     result = build_condition(
-        condition, table_prefix="folders", column_map={"attrib": "f_ex.attrib"}
+        condition,
+        table_prefix="tasks",
+        column_map={
+            "attrib": get_resolved_attrib_expression(
+                "task", "tasks.attrib", inherited="f_ex.attrib"
+            )
+        },
     )
     assert result == (
-        r"(regexp_replace(f_ex.attrib->>'description', "
-        r"'\\([[:punct:]])', '\1', 'g')) ILIKE '%foo\_bar%'"
+        "((NULLIF((tasks.attrib)->'description', 'null'::jsonb)) #>> '{}') "
+        "ILIKE '%world%'"
+    )
+    assert "f_ex.attrib" not in result
+    assert "jsonb_object_agg" not in result
+
+
+def test_inherited_text_matching_does_not_change_coalesce_operands():
+    from ayon_server.graphql.resolvers.common import get_resolved_attrib_expression
+
+    expression = get_resolved_attrib_expression(
+        "task", "tasks.attrib", inherited="f_ex.attrib"
+    )
+    condition = QueryCondition(key="attrib.fps", operator="like", value="%25%")
+    result = build_condition(condition, column_map={"attrib": expression})
+    assert result == f"(({expression('fps')}) #>> '{{}}') ILIKE '%25%'"
+    assert "->>" not in result
+
+
+def test_nested_callable_attribute_mapping():
+    calls = []
+
+    def resolve(name):
+        calls.append(name)
+        return "resolved_value"
+
+    result = build_condition(
+        QueryCondition(key="attrib.payload.nested", operator="eq", value="world"),
+        column_map={"attrib": resolve},
+    )
+    assert calls == ["payload"]
+    assert result == """resolved_value->'nested' = '"world"'::jsonb"""
+
+
+def test_callable_attribute_mapping_validates_path_before_resolving():
+    def resolve(name):
+        pytest.fail("Invalid paths must not be resolved")
+
+    with pytest.raises(ValueError, match="Invalid path element"):
+        build_condition(
+            QueryCondition(key="attrib.invalid-key", operator="eq", value="world"),
+            column_map={"attrib": resolve},
+        )
+
+
+def test_contains_matches_literal_substring():
+    condition = QueryCondition(key="attrib.note", operator="contains", value="15%_it's")
+    assert (
+        build_condition(condition)
+        == "strpos(lower(attrib->>'note'), lower('15%_it''s')) > 0"
     )
 
 
-@pytest.mark.parametrize("operator", ["eq", "ne", "re"])
-def test_other_description_operators_preserve_markdown(operator):
-    condition = QueryCondition(
-        key="attrib.description", operator=operator, value=r"foo\_bar"
+def test_boolean_eq_on_native_column():
+    true_cond = QueryCondition(key="active", operator="eq", value=True)
+    false_cond = QueryCondition(key="active", operator="eq", value=False)
+    assert (
+        build_condition(true_cond, table_prefix="folders")
+        == "coalesce(folders.active, FALSE)"
     )
-    assert "regexp_replace" not in build_condition(condition)
+    assert (
+        build_condition(false_cond, table_prefix="folders")
+        == "NOT coalesce(folders.active, FALSE)"
+    )
 
 
-@pytest.mark.parametrize("operator", ["like", "notlike"])
-@pytest.mark.parametrize("key", ["name", "attrib.note", "attrib.description"])
+def test_boolean_eq_on_attribute_uses_jsonb():
+    true_cond = QueryCondition(key="attrib.flag", operator="eq", value=True)
+    false_cond = QueryCondition(key="attrib.flag", operator="eq", value=False)
+    assert (
+        build_condition(true_cond)
+        == "coalesce(attrib->'flag', 'false'::jsonb)::boolean"
+    )
+    assert (
+        build_condition(false_cond)
+        == "NOT coalesce(attrib->'flag', 'false'::jsonb)::boolean"
+    )
+
+
+def test_boolean_eq_on_single_json_column_uses_jsonb():
+    condition = QueryCondition(key="flag", operator="eq", value=True)
+    assert (
+        build_condition(condition, single_json_column="data")
+        == "coalesce(data->'flag', 'false'::jsonb)::boolean"
+    )
+
+
+def test_boolean_eq_on_native_column_in_filter():
+    f = QueryFilter(
+        conditions=[
+            QueryCondition(key="active", operator="eq", value=True),
+            QueryCondition(key="attrib.flag", operator="eq", value=False),
+        ]
+    )
+    assert build_filter(f, table_prefix="tasks") == (
+        "(coalesce(tasks.active, FALSE)"
+        " AND NOT coalesce(tasks.attrib->'flag', 'false'::jsonb)::boolean)"
+    )
+
+
 @pytest.mark.parametrize(
-    ("value", "pattern"),
-    [
-        ("foo", "%foo%"),
-        ("%foo%", "%foo%"),
-        ("foo_bar", r"%foo\_bar%"),
-        ("%foo_bar%", r"%foo\_bar%"),
-        (r"foo\_bar", r"%foo\\\_bar%"),
-        ("_%it's_%", r"%\_\%it''s\_\%%"),
-        ("50%", r"%50\%%"),
-        ("%50%", "%50%"),
-        ("%50%%", r"%50\%%"),
-        ("%%50%%", r"%\%50\%%"),
-        ("%", r"%\%%"),
-        ("%%", "%%"),
-        (r"50\%", r"%50\\\%%"),
-        ("foo\\", "%foo\\\\%"),
-    ],
+    "operator, pattern",
+    [("startswith", "'a\\%b\\_c\\\\d''e%'"), ("endswith", "'%a\\%b\\_c\\\\d''e'")],
 )
-def test_like_escapes_bare_wildcards(operator, key, value, pattern):
-    condition = QueryCondition(key=key, operator=operator, value=value)
-    assert f"ILIKE '{pattern}'" in build_condition(condition)
-    assert condition.value == value
+def test_startswith_endswith_escape_wildcards(operator: str, pattern: str):
+    value = "a%b_c\\d'e"
+    column = QueryCondition(key="name", operator=operator, value=value)
+    assert build_condition(column) == f"(name) ILIKE {pattern}"
+    attrib = QueryCondition(key="attrib.note", operator=operator, value=value)
+    assert build_condition(attrib) == f"(attrib->>'note') ILIKE {pattern}"
+
+
+@pytest.mark.parametrize(
+    "operator", ["starts_with", "startsWith", "STARTS-WITH", "startswith"]
+)
+def test_startswith_operator_spelling(operator: str):
+    condition = QueryCondition(key="name", operator=operator, value="a")
+    assert condition.operator == "startswith"
+
+
+@pytest.mark.parametrize("operator", ["ends_with", "endsWith", "ENDS-WITH"])
+def test_endswith_operator_spelling(operator: str):
+    condition = QueryCondition(key="name", operator=operator, value="a")
+    assert condition.operator == "endswith"
+
+
+@pytest.mark.parametrize("key", ["attrib.note", "name"])
+@pytest.mark.parametrize("operator", ["startswith", "like"])
+def test_text_operators_require_string_value(key: str, operator: str):
+    condition = QueryCondition(key=key, operator=operator, value=1)
+    with pytest.raises(ValueError):
+        build_condition(condition)

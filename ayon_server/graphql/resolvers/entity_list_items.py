@@ -27,7 +27,13 @@ from .common import (
     argdesc,
     build_search_conditions,
     create_folder_access_list,
+    get_resolved_attrib_expression,
     resolve,
+)
+from .featured_versions import (
+    done_statuses_cte,
+    featured_version_id,
+    featured_version_joins,
 )
 from .field_stats import (
     MetricTargetInput,
@@ -125,6 +131,7 @@ async def get_entity_list_items(
     sort_by: list[str] | None = None,
     filter: str | None = None,
     search: Annotated[str | None, argdesc("Fuzzy text search filter")] = None,
+    featured_only: list[str] | None = None,
     accessible_only: bool = False,
     calculate_statistics: Annotated[
         bool, argdesc("Whether to calculate column statistics")
@@ -461,16 +468,20 @@ async def get_entity_list_items(
     # _listed_entity_attrib has the entity's attributes without the item's
     # values (not prefixed with _entity_, so it's not passed to the node)
 
-    if entity_type == "folder":
-        entity_attrib = "(pr.attrib || COALESCE(px.attrib, '{}'::JSONB) || e.attrib)"
-    elif entity_type == "task":
-        entity_attrib = "(COALESCE(px.attrib, '{}'::JSONB) || e.attrib)"
-    else:
-        entity_attrib = "e.attrib"
-    # empty item values don't override the entity's ones
-    sql_columns.append(
-        f"({entity_attrib} || jsonb_strip_nulls(i.attrib)) as _all_attrib"
+    inherited = "px.attrib" if entity_type in ("folder", "task") else None
+    project = "pr.attrib" if entity_type == "folder" else None
+    entity_attrib = get_resolved_attrib_expression(
+        entity_type, "e.attrib", inherited=inherited, project=project
     )
+    item_attrib = get_resolved_attrib_expression(
+        entity_type,
+        "e.attrib",
+        inherited=inherited,
+        project=project,
+        overrides="i.attrib",
+        list_attributes=info.context["list_attributes"][root.id],
+    )
+    sql_columns.append(f"{item_attrib} as _all_attrib")
     sql_columns.append(f"{entity_attrib} as _listed_entity_attrib")
 
     #
@@ -540,8 +551,25 @@ async def get_entity_list_items(
             after,
             last,
             before,
+            skippable=True,
         )
         sql_conditions.append(paging_conds)
+
+    #
+    # Featured versions (hero / latest done / latest)
+    #
+
+    if featured_only is not None:
+        if entity_type != "version":
+            raise BadRequestException("featuredOnly is supported for version lists")
+        if not featured_only:
+            return EntityListItemsConnection(edges=[])
+        aliases, featured_id = featured_version_id(featured_only)
+        featured_joins = featured_version_joins(project_name, "e")
+        sql_cte.append(done_statuses_cte(project_name))
+        sql_joins.extend(featured_joins[alias] for alias in dict.fromkeys(aliases))
+        sql_columns.append(f"{featured_id} AS _featured_version_id")
+        sql_conditions.append("entity_id = _featured_version_id")
 
     #
     # Filtering
@@ -651,8 +679,10 @@ async def get_entity_list_items(
     #
     # logger.debug(f"Entity list items query: {query}")
 
-    if stats_select_clause:
-        field_stats = await generate_field_stats(query)
+    if calculate_statistics or calculate_specific_statistics:
+        # List items have no default stats columns, so calculateStatistics
+        # alone leaves nothing to compute (and the query has no cursor).
+        field_stats = await generate_field_stats(query) if stats_select_clause else []
 
         return EntityListItemsConnection(edges=[], field_stats=field_stats)
 
@@ -666,4 +696,5 @@ async def get_entity_list_items(
         last=last,
         context=info.context,
         order_by=order_by,
+        skippable=True,
     )
