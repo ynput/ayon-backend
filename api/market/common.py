@@ -10,8 +10,8 @@ from ayon_server.exceptions import (
     ServiceUnavailableException,
 )
 from ayon_server.helpers.cloud import CloudUtils
-from ayon_server.helpers.versions import is_compatible as is_compatible_version
 from ayon_server.lib.postgres import Postgres
+from ayon_server.utils.semver import is_compatible_version
 from ayon_server.version import __version__ as ayon_version
 
 

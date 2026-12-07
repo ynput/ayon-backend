@@ -18,8 +18,8 @@ from ayon_server.config import ayonconfig
 from ayon_server.events import EventStream
 from ayon_server.exceptions import AyonException
 from ayon_server.helpers.download import shorten_url_string
-from ayon_server.helpers.versions import is_compatible
 from ayon_server.logging import log_traceback, logger
+from ayon_server.utils.semver import is_compatible_version
 from ayon_server.version import __version__ as ayon_version
 
 
@@ -182,7 +182,7 @@ def get_addon_zip_info(path: str) -> AddonZipInfo:
 
     if zip_info.ayon_version:
         try:
-            compatible = is_compatible(ayon_version, zip_info.ayon_version)
+            compatible = is_compatible_version(ayon_version, zip_info.ayon_version)
         except ValueError:
             logger.warning(
                 f"Addon {zip_info.name} {zip_info.version} has an invalid "

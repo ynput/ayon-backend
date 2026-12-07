@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from ayon_server.helpers.versions import is_compatible
 from ayon_server.installer import addons
 from ayon_server.installer.addons import UnsupportedAddonException, get_addon_zip_info
+from ayon_server.utils.semver import is_compatible_version
 
 
-def test_is_compatible() -> None:
-    assert is_compatible("1.5.0", ">=1.0.0,<2.0.0")
-    assert not is_compatible("2.0.0", ">=1.0.0,<2.0.0")
+def test_is_compatible_version() -> None:
+    assert is_compatible_version("1.5.0", ">=1.0.0,<2.0.0")
+    assert not is_compatible_version("2.0.0", ">=1.0.0,<2.0.0")
 
 
 def make_zip(path: Path, package_py: str) -> str:
