@@ -20,8 +20,8 @@ class FolderFixture:
     """Folders a (frameStart 10), b (2) and c (100, inherited from seq).
 
     Each folder has a task and a product with one version (whose own
-    frameStart sorts the other way), plus lists of the folders, tasks
-    and versions.
+    frameStart sorts the other way), plus lists of the folders, tasks,
+    products and versions.
     """
 
     def __init__(self, project: TempProject):
@@ -33,6 +33,7 @@ class FolderFixture:
         frame_starts = {"a": 10, "b": 2, "c": None}
         self.folders: dict[str, str] = {}
         self.tasks: dict[str, str] = {}
+        self.products: dict[str, str] = {}
         self.versions: dict[str, str] = {}
         for name, frame_start in frame_starts.items():
             attrib = {} if frame_start is None else {"frameStart": frame_start}
@@ -47,18 +48,19 @@ class FolderFixture:
             self.tasks[name] = project.create(
                 "task", name="comp", taskType=project.task_types[0], folderId=folder_id
             )
-            product_id = project.create(
+            self.products[name] = project.create(
                 "product", name="render", productType="render", folderId=folder_id
             )
             self.versions[name] = project.create(
                 "version",
                 version=1,
-                productId=product_id,
+                productId=self.products[name],
                 attrib={"frameStart": 1000 - (frame_start or 100)},
             )
         self.lists = {
             "folder": self.create_list("folder", self.folders),
             "task": self.create_list("task", self.tasks),
+            "product": self.create_list("product", self.products),
             "version": self.create_list("version", self.versions),
         }
 
@@ -78,7 +80,7 @@ class FolderFixture:
         return list_id
 
     def name_of(self, entity_id: str) -> str:
-        for entities in (self.folders, self.tasks, self.versions):
+        for entities in (self.folders, self.tasks, self.products, self.versions):
             for name, id in entities.items():
                 if id == entity_id:
                     return name
@@ -102,6 +104,7 @@ def query_sorted(
     sort_by = json.dumps([f"{'-' if descending else ''}folderAttrib.frameStart"])
     edges: list[dict[str, Any]] = []
     after = ""
+    seen: set[str] = set()
     while True:
         args = f"first: 1, sortBy: {sort_by}"
         if after:
@@ -121,6 +124,8 @@ def query_sorted(
         if not page["pageInfo"]["hasNextPage"]:
             return edges
         after = page["pageInfo"]["endCursor"]
+        assert after and after not in seen, "paging did not advance"
+        seen.add(after)
 
 
 def expected(descending: bool) -> list[str]:
@@ -141,7 +146,7 @@ def test_sort_products(graphql: GraphQL, folders: FolderFixture, descending: boo
     assert names == expected(descending)
 
 
-@pytest.mark.parametrize("entity_type", ["folder", "task", "version"])
+@pytest.mark.parametrize("entity_type", ["folder", "task", "product", "version"])
 @pytest.mark.parametrize("descending", [False, True])
 def test_sort_list_items(
     graphql: GraphQL, folders: FolderFixture, entity_type: str, descending: bool
