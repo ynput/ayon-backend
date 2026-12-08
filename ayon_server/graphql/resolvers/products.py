@@ -695,6 +695,11 @@ async def get_products(
             attr_case = await get_attrib_sort_case(attr_name, "products.attrib")
             columns.append(attr_case)
 
+        elif sort_key.startswith("folderAttrib."):
+            attr_name = sort_key.removeprefix("folderAttrib.")
+            attr_case = await get_attrib_sort_case(attr_name, "folder_ex.attrib")
+            columns.append(attr_case)
+
         elif sort_key in SORT_OPTIONS:
             columns.append(SORT_OPTIONS[sort_key])
 

@@ -488,9 +488,31 @@ async def get_entity_list_items(
     # Sorting
     #
 
+    sort_keys = get_sort_keys(sort_by)
+
+    # Attributes of the folder the item is in (folderAttrib.* sort keys),
+    # joined only when they are used
+    folder_attrib_column: str | None = None
+    if any(key.name.startswith("folderAttrib.") for key in sort_keys):
+        if entity_type == "folder":
+            folder_attrib_column = "_listed_entity_attrib"
+        elif entity_type == "task":
+            sql_columns.append("px.attrib AS _folder_attrib")
+            folder_attrib_column = "_folder_attrib"
+        elif entity_type in ("product", "version"):
+            folder_id = "e.folder_id" if entity_type == "product" else "pd.folder_id"
+            sql_joins.append(
+                f"""
+                INNER JOIN project_{project_name}.exported_attributes AS fx
+                ON fx.folder_id = {folder_id}
+                """
+            )
+            sql_columns.append("fx.attrib AS _folder_attrib")
+            folder_attrib_column = "_folder_attrib"
+
     order_by: OrderBy = []
 
-    for sort_key, descending in get_sort_keys(sort_by):
+    for sort_key, descending in sort_keys:
         columns: list[str] = []
         if item_sort_by := ITEM_SORT_OPTIONS.get(sort_key):
             columns.append(item_sort_by)
@@ -509,6 +531,15 @@ async def get_entity_list_items(
         elif sort_key.startswith("entityAttrib."):
             attr_name = sort_key.removeprefix("entityAttrib.")
             attr_case = await get_attrib_sort_case(attr_name, "_listed_entity_attrib")
+            columns.append(f"({attr_case})")
+
+        elif sort_key.startswith("folderAttrib."):
+            if folder_attrib_column is None:
+                raise BadRequestException(
+                    f"Lists of {entity_type}s can't be sorted by folder attributes"
+                )
+            attr_name = sort_key.removeprefix("folderAttrib.")
+            attr_case = await get_attrib_sort_case(attr_name, folder_attrib_column)
             columns.append(f"({attr_case})")
 
         elif sort_key.startswith("entity"):

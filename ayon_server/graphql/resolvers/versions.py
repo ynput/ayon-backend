@@ -928,6 +928,11 @@ async def get_versions(
             attr_name = sort_key[7:]
             attr_case = await get_attrib_sort_case(attr_name, "versions.attrib")
             columns.append(attr_case)
+        elif sort_key.startswith("folderAttrib."):
+            joins.for_sort("folder_ex")
+            attr_name = sort_key.removeprefix("folderAttrib.")
+            attr_case = await get_attrib_sort_case(attr_name, "folder_ex.attrib")
+            columns.append(attr_case)
         else:
             raise ValueError(f"Invalid sort_by value: {sort_key}")
 
