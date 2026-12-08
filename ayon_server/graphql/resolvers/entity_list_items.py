@@ -14,6 +14,7 @@ from ayon_server.graphql.nodes.entity_list import (
     EntityListNode,
 )
 from ayon_server.graphql.types import Info
+from ayon_server.lib.postgres import Postgres
 from ayon_server.sqlfilter import JSON_FIELDS, QueryFilter, build_filter
 from ayon_server.utils import SQLTool
 
@@ -44,6 +45,8 @@ from .field_stats import (
 from .pagination import (
     OrderBy,
     create_pagination,
+    decode_row_cursor,
+    encode_cursor,
     get_sort_keys,
     sort_columns,
     with_tiebreakers,
@@ -545,6 +548,33 @@ async def get_entity_list_items(
     ordering = ""
     cursor = "''"
     if not calculate_statistics and not calculate_specific_statistics:
+        # Items the user can't access have cursors referring to the item
+        # (EntityListItemEdge): page from the item's sort values
+        if item_id := decode_row_cursor(before or after):
+            _, _, cursor_columns = create_pagination(order_by)
+            row = await Postgres.fetchrow(
+                f"""
+                {"WITH " + ", ".join(sql_cte) if sql_cte else ""}
+                SELECT {cursor_columns} FROM (
+                    SELECT {", ".join(sql_columns)}
+                    FROM project_{project_name}.entity_list_items i
+                    {"".join(sql_joins)}
+                ) as sub
+                WHERE entity_list_id = $1 AND id = $2
+                """,
+                root.id,
+                item_id,
+            )
+            if row is None:
+                raise BadRequestException("Invalid cursor")
+            item_cursor = encode_cursor(
+                [row[f"cursor_{i}"] for i in range(len(order_by))]
+            )
+            if before:
+                before = item_cursor
+            else:
+                after = item_cursor
+
         ordering, paging_conds, cursor = create_pagination(
             order_by,
             first,

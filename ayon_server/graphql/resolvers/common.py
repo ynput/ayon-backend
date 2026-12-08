@@ -488,6 +488,8 @@ async def resolve[R](
                 )
             except ForbiddenException:
                 continue
+            # The edge replaces the cursor of an item the user can't access
+            last_cursor = edge.cursor
             edges.append(edge)
 
         if count and count == len(edges):
