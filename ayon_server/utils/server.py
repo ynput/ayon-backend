@@ -6,6 +6,8 @@ from fastapi import Request
 
 from ayon_server.config import ayonconfig
 
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
 
 def is_internal_ip(ip: str) -> bool:
     """Check if the given IP address is internal (private)"""
@@ -17,6 +19,33 @@ def is_internal_ip(ip: str) -> bool:
         if ipaddress.IPv6Address(ip).is_private:
             return True
     return False
+
+
+def parse_ip_ranges(value: str | None) -> list[IPNetwork]:
+    """Parse a comma separated list of CIDR ranges
+
+    Invalid entries are skipped. The server config rejects them at startup.
+    """
+    ranges: list[IPNetwork] = []
+    for item in (value or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            ranges.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            continue
+    return ranges
+
+
+def is_same_ip_range(ip1: str, ip2: str, ranges: list[IPNetwork]) -> bool:
+    """Check if both IP addresses are inside the same range"""
+    try:
+        addr1 = ipaddress.ip_address(ip1)
+        addr2 = ipaddress.ip_address(ip2)
+    except ValueError:
+        return False
+    return any(addr1 in r and addr2 in r for r in ranges)
 
 
 def get_real_ip_from_request(request: Request) -> str:

@@ -1,5 +1,6 @@
 """Server configuration object"""
 
+import ipaddress
 import os
 from typing import Literal
 
@@ -151,6 +152,15 @@ class AyonConfig(BaseModel):
         description="Skip checking session IP match real IP",
     )
 
+    session_ip_allowed_ranges: str | None = Field(
+        default=None,
+        description="Comma separated IP ranges in CIDR notation, "
+        "for example '198.51.100.0/24,2001:db8::/32'. A session stays valid "
+        "when the client IP changes within one of these ranges. "
+        "Outside them, an IP change still ends the session.",
+        examples=["198.51.100.0/24"],
+    )
+
     max_concurent_user_sessions: int | None = Field(
         default=None,
         description="Maximum number of concurrent user sessions",
@@ -283,6 +293,17 @@ class AyonConfig(BaseModel):
         default="INFO",
         description="Log level stored in the event stream",
     )
+
+    @field_validator("session_ip_allowed_ranges", mode="before")
+    @classmethod
+    def validate_session_ip_allowed_ranges(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        for item in str(value).split(","):
+            if item.strip():
+                # raises ValueError for an invalid range
+                ipaddress.ip_network(item.strip(), strict=False)
+        return str(value)
 
     @field_validator("log_level", "log_level_db", mode="before")
     @classmethod
