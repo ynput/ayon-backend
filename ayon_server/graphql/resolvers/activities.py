@@ -14,6 +14,7 @@ from ayon_server.graphql.resolvers.common import (
     ARGLast,
     argdesc,
     create_folder_access_list,
+    folder_subtree_condition,
     resolve,
 )
 from ayon_server.graphql.resolvers.pagination import create_pagination
@@ -53,29 +54,29 @@ def get_activity_entity_join(project_name: str) -> str:
     schema = f"project_{project_name}"
     return f"""
         LEFT JOIN LATERAL (
-            SELECT h.path AS folder_path, f.status,
+            SELECT e.path AS folder_path, f.status,
                 NULL AS task_type, NULL AS product_type
             FROM {schema}.folders f
-            JOIN {schema}.hierarchy h ON h.id = f.id
+            JOIN {schema}.exported_attributes e ON e.folder_id = f.id
             WHERE activity_feed.entity_type = 'folder'
             AND f.id = activity_feed.entity_id
             UNION ALL
-            SELECT h.path, t.status, t.task_type, NULL
+            SELECT e.path, t.status, t.task_type, NULL
             FROM {schema}.tasks t
-            JOIN {schema}.hierarchy h ON h.id = t.folder_id
+            JOIN {schema}.exported_attributes e ON e.folder_id = t.folder_id
             WHERE activity_feed.entity_type = 'task'
             AND t.id = activity_feed.entity_id
             UNION ALL
-            SELECT h.path, p.status, NULL, p.product_type
+            SELECT e.path, p.status, NULL, p.product_type
             FROM {schema}.products p
-            JOIN {schema}.hierarchy h ON h.id = p.folder_id
+            JOIN {schema}.exported_attributes e ON e.folder_id = p.folder_id
             WHERE activity_feed.entity_type = 'product'
             AND p.id = activity_feed.entity_id
             UNION ALL
-            SELECT h.path, v.status, t.task_type, p.product_type
+            SELECT e.path, v.status, t.task_type, p.product_type
             FROM {schema}.versions v
             JOIN {schema}.products p ON p.id = v.product_id
-            JOIN {schema}.hierarchy h ON h.id = p.folder_id
+            JOIN {schema}.exported_attributes e ON e.folder_id = p.folder_id
             LEFT JOIN {schema}.tasks t ON t.id = v.task_id
             WHERE activity_feed.entity_type = 'version'
             AND v.id = activity_feed.entity_id
@@ -405,18 +406,9 @@ async def get_activities(
         if not folder_ids:
             return ActivitiesConnection()
         entity_conditions.append(
-            f"""
-            EXISTS (
-                SELECT 1 FROM project_{project_name}.hierarchy AS selected_folder
-                WHERE selected_folder.id IN {SQLTool.id_array(folder_ids)}
-                AND (
-                    activity_entity.folder_path = selected_folder.path
-                    OR starts_with(
-                        activity_entity.folder_path, selected_folder.path || '/'
-                    )
-                )
+            await folder_subtree_condition(
+                project_name, folder_ids, "activity_entity.folder_path"
             )
-            """
         )
 
     if entity_statuses is not None:
