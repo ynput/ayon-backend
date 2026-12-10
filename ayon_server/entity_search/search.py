@@ -43,22 +43,15 @@ SEARCH_CTE = """
     {top}
 """
 
-# Same rule as `hasReviewables` of the versions resolver
-HAS_REVIEWABLES = """EXISTS (
-    SELECT 1 FROM {schema}.activity_feed af
-    WHERE af.entity_type = 'version'
-    AND af.activity_type = 'reviewable'
-    AND af.entity_id = {version_id}
-)"""
-
-# The same as a lateral join for filtering: an EXISTS under OR becomes
-# a hashed subplan over all reviewables of the project, the join is probed
-# per hit and only until the limit is reached
+# `rv.found` is set when the version has a reviewable, as `hasReviewables`
+# of the versions resolver. A join rather than EXISTS: as a filter, EXISTS
+# under OR becomes a hashed subplan over all reviewables of the project,
+# while the join is probed per hit, only until the limit is reached.
 REVIEWABLES_JOIN = """LEFT JOIN LATERAL (
         SELECT 1 AS found FROM {schema}.activity_feed af
         WHERE af.entity_type = 'version'
         AND af.activity_type = 'reviewable'
-        AND af.entity_id = s.version_id
+        AND af.entity_id = {version_id}
         LIMIT 1
     ) rv ON true"""
 
@@ -72,7 +65,7 @@ SEARCH_QUERY = """
         h.task_id, t.name AS task_name, t.label AS task_label, t.task_type,
         h.product_id, p.name AS product_name, p.product_type,
         h.version_id, v.version,
-        h.version_id IS NOT NULL AND {has_reviewables} AS has_reviewables,
+        rv.found IS NOT NULL AS has_reviewables,
         a.body, a.data->>'author' AS author, a.created_at
     FROM hits h
     JOIN {schema}.folders f ON f.id = h.folder_id
@@ -80,6 +73,7 @@ SEARCH_QUERY = """
     LEFT JOIN {schema}.products p ON p.id = h.product_id
     LEFT JOIN {schema}.versions v ON v.id = h.version_id
     LEFT JOIN {schema}.activities a ON a.id = h.activity_id
+    {reviewables_join}
     ORDER BY h.rank DESC, length(h.literals) NULLS LAST, h.updated_at DESC NULLS LAST
 """
 
@@ -349,7 +343,7 @@ async def _build_search_cte(
 
     joins = []
     if reviewables_only:
-        joins.append(REVIEWABLES_JOIN.format(schema=schema))
+        joins.append(REVIEWABLES_JOIN.format(schema=schema, version_id="s.version_id"))
         filters.append("AND (s.version_id IS NULL OR rv.found IS NOT NULL)")
 
     if comment_categories is not None:
@@ -403,7 +397,7 @@ async def search(
     query = SEARCH_QUERY.format(
         search_cte=cte,
         schema=schema,
-        has_reviewables=HAS_REVIEWABLES.format(
+        reviewables_join=REVIEWABLES_JOIN.format(
             schema=schema, version_id="h.version_id"
         ),
     )
