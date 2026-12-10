@@ -19,6 +19,7 @@ from ayon_server.activities.inbox import (
 )
 from ayon_server.activities.models import (
     DO_NOT_TRACK_ACTIVITIES,
+    ActivityOrigin,
     ActivityReferenceModel,
     ActivityType,
 )
@@ -112,7 +113,7 @@ async def create_activity(
 
     # Origin object (for displaying in mentions etc)
 
-    origin = {
+    origin: ActivityOrigin = {
         "type": entity_type,
         "id": entity_id,
         "name": entity.name,

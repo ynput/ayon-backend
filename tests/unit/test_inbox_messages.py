@@ -1,7 +1,6 @@
 import asyncio
-from unittest.mock import AsyncMock, patch
-
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from ayon_server.activities.inbox import (
     INBOX_IMPORTANCE,
@@ -13,6 +12,7 @@ from ayon_server.activities.inbox import (
     is_important,
     route_notification,
 )
+from ayon_server.activities.models import ActivityOrigin
 
 
 def dispatch(
@@ -68,8 +68,10 @@ def test_the_inbox_is_split_by_the_same_rule():
 
 
 def test_the_event_says_where_it_happened():
-    origin = {"type": "task", "id": "t" * 32, "name": "compositing"}
-    parents = [{"type": "folder", "id": "f" * 32, "name": "sh010", "label": None}]
+    origin: ActivityOrigin = {"type": "task", "id": "t" * 32, "name": "compositing"}
+    parents: list[ActivityOrigin] = [
+        {"type": "folder", "id": "f" * 32, "name": "sh010", "label": None}
+    ]
     (event,) = dispatch(recipients={"alice": "mention"}, origin=origin, parents=parents)
     assert event["summary"]["origin"] == origin
     assert event["summary"]["parents"] == parents
@@ -88,7 +90,11 @@ def test_routes_decide_the_part_and_the_system_notification():
     }
     events = dispatch(routes=routes)
     assert [
-        (e["recipients"], e["summary"]["isImportant"], e["summary"].get("desktopEnabled"))
+        (
+            e["recipients"],
+            e["summary"]["isImportant"],
+            e["summary"].get("desktopEnabled"),
+        )
         for e in events
     ] == [
         (["bob", "carol"], True, False),
@@ -120,20 +126,31 @@ NOTIFICATION = ActivityNotification(
 )
 
 
-def test_without_an_addon_nothing_is_decided():
-    with patch("ayon_server.lib.postgres.Postgres.acquire", fake_acquire):
+def test_without_an_addon_nothing_is_decided_and_nothing_is_queried():
+    acquire = MagicMock()
+    route = AsyncMock(return_value={"alice": NotificationRoute(important=True)})
+    with (
+        patch("ayon_server.lib.postgres.Postgres.acquire", acquire),
+        patch.object(NotificationRouting, "route", route),
+    ):
         assert asyncio.run(route_notification(NOTIFICATION)) == {}
+    acquire.assert_not_called()
+    route.assert_not_called()
 
 
 def test_an_addon_decides_and_a_failing_one_falls_back_to_ayons_rule():
     route = {"alice": NotificationRoute(important=True)}
     with (
         patch("ayon_server.lib.postgres.Postgres.acquire", fake_acquire),
+        patch.object(NotificationRouting, "enabled", True),
         patch.object(NotificationRouting, "route", AsyncMock(return_value=route)),
     ):
         assert asyncio.run(route_notification(NOTIFICATION)) == route
+    failing = AsyncMock(side_effect=ValueError)
     with (
         patch("ayon_server.lib.postgres.Postgres.acquire", fake_acquire),
-        patch.object(NotificationRouting, "route", AsyncMock(side_effect=ValueError)),
+        patch.object(NotificationRouting, "enabled", True),
+        patch.object(NotificationRouting, "route", failing),
     ):
         assert asyncio.run(route_notification(NOTIFICATION)) == {}
+    failing.assert_awaited_once()

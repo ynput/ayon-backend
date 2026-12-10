@@ -26,7 +26,9 @@ __all__ = [
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any, ClassVar
 
+from ayon_server.activities.models import ActivityOrigin
 from ayon_server.events.eventstream import EventStream
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_traceback
@@ -73,7 +75,7 @@ class ActivityNotification:
     roles: Mapping[str, str] = field(default_factory=dict)
     """User name -> how the user is related to the entity, `assignee` or
     `author` (of a version), also when the reference type is another."""
-    origin: Mapping[str, object] | None = None
+    origin: ActivityOrigin | None = None
     """The entity the activity is on, as the activity stores it."""
 
 
@@ -89,16 +91,32 @@ class NotificationRoute:
 
 
 class NotificationRouting:
+    """Lets an addon decide how the recipients of a new activity are notified.
+
+    The addon replaces `route` and sets `enabled` when it is installed, and puts
+    both back when it goes away. While `enabled` is False, AYON does not call
+    `route` and every recipient follows AYON's rule.
+    """
+
+    enabled: ClassVar[bool] = False
+
     @classmethod
     async def route(
         cls, notification: ActivityNotification
     ) -> Mapping[str, NotificationRoute]:
         """Decide how each recipient of a new activity is notified.
 
+        The result maps a user name, one of the keys of
+        `notification.recipients`, to the route of that user. A user who is not
+        in the result follows AYON's rule, and so does a field of a route left
+        as None. With the recipients `{"alice": "mention", "bob": "relation"}`,
+        the result `{"alice": NotificationRoute(important=False)}` puts alice's
+        message in the other part of her inbox and leaves everything else to
+        AYON: whether alice gets a system notification, and the whole message
+        to bob.
+
         Called once per activity, in the transaction that creates it, before its
-        references are stored: keep it to a query or two. Recipients missing from
-        the result follow AYON's rule. An addon replaces this method when it is
-        installed and puts the original back when it goes away.
+        references are stored: keep it to a query or two.
         """
         _ = notification
         return {}
@@ -107,11 +125,14 @@ class NotificationRouting:
 async def route_notification(
     notification: ActivityNotification,
 ) -> Mapping[str, NotificationRoute]:
-    """The routes of an addon, or none when it fails.
+    """User name -> route, as the addon decides it (`NotificationRouting.route`).
 
-    A savepoint keeps a failed query of the addon from aborting the transaction
-    that creates the activity.
+    Empty, so AYON's rule for every recipient, when no addon routes
+    notifications or when the addon fails. A savepoint keeps a failed query of
+    the addon from aborting the transaction that creates the activity.
     """
+    if not NotificationRouting.enabled:
+        return {}
     try:
         async with Postgres.acquire() as conn, conn.transaction():
             return await NotificationRouting.route(notification)
@@ -128,14 +149,16 @@ async def dispatch_inbox_messages(
     body: str,
     recipients: Mapping[str, str],
     routes: Mapping[str, NotificationRoute] | None = None,
-    origin: Mapping[str, object] | None = None,
-    parents: Sequence[Mapping[str, object]] = (),
+    origin: ActivityOrigin | None = None,
+    parents: Sequence[ActivityOrigin] = (),
     user_name: str | None,
 ) -> None:
     """Tell the recipients about a new activity.
 
     `recipients` maps a user name to the reference type that brings the
-    activity to them. Users who get the same message share one event.
+    activity to them, `routes` a user name to the route decided for them (see
+    `NotificationRouting.route`). Users who get the same message share one
+    event.
     """
 
     routes = routes or {}
@@ -151,7 +174,7 @@ async def dispatch_inbox_messages(
     for (important, desktop), names in sorted(
         groups.items(), key=lambda item: not item[0][0]
     ):
-        summary: dict[str, object] = {
+        summary: dict[str, Any] = {
             "activityId": activity_id,
             "activityType": activity_type,
             "isImportant": important,
