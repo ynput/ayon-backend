@@ -11,6 +11,7 @@ __all__ = [
 
 import asyncio
 import datetime
+import inspect
 import itertools
 import threading
 from collections.abc import Iterable
@@ -106,6 +107,20 @@ def run_blocking_coro(coro) -> Any:
     return result["output"]
 
 
+async def maybe_run_async(func, *args, **kwargs) -> Any:
+    """Call a function, awaiting it if it is async, and return its result"""
+    if inspect.iscoroutinefunction(func):
+        return await func(*args, **kwargs)
+    return func(*args, **kwargs)
+
+
 def now():
     """Get the current time in UTC"""
     return datetime.datetime.now(datetime.UTC)
+
+
+def as_utc(value: datetime.datetime) -> datetime.datetime:
+    """Return a timezone-aware datetime (naive datetimes are considered UTC)."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=datetime.UTC)
+    return value

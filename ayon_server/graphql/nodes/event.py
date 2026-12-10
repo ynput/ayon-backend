@@ -3,7 +3,7 @@ from typing import Any
 
 import strawberry
 
-from ayon_server.utils import json_dumps
+from ayon_server.utils import json_dumps, json_loads
 
 
 @strawberry.type
@@ -32,7 +32,7 @@ async def event_from_record(
 ) -> EventNode:
     record = dict(record)
     data = record.get("data", {})
-    payload = record.get("payload", {})
+    payload = json_loads(record["payload"]) if record.get("payload") else None
 
     return EventNode(
         id=record["id"],

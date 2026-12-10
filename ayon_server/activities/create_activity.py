@@ -28,13 +28,14 @@ from ayon_server.activities.watchers.watcher_list import get_watcher_list
 from ayon_server.entities import UserEntity
 from ayon_server.entities.core import ProjectLevelEntity
 from ayon_server.entities.project import ProjectEntity
+from ayon_server.entity_search import entity_indexer
 from ayon_server.events.eventstream import EventStream
 from ayon_server.exceptions import (
     BadRequestException,
     ForbiddenException,
     NotFoundException,
 )
-from ayon_server.helpers.hierarchy_cache import rebuild_hierarchy_cache
+from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.utils import create_uuid
@@ -58,6 +59,7 @@ async def create_activity(
     sender: str | None = None,
     sender_type: str | None = None,
     bump_entity_updated_at: bool = False,
+    create_events: bool = True,
 ) -> str:
     """Create an activity.
 
@@ -227,6 +229,9 @@ async def create_activity(
                 f"Unable to create activity. Project {project_name} no longer exists"
             ) from e
 
+        if activity_type == "comment":
+            await entity_indexer.enqueue(project_name, "comment", activity_id)
+
         if files is not None:
             try:
                 await Postgres.execute(
@@ -301,7 +306,7 @@ async def create_activity(
         # Publishing reviewables must invalidate the hierarchy cache
 
         if activity_type == "reviewable":
-            await rebuild_hierarchy_cache(project_name)
+            await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
 
     # Notify the front-end about the new activity
 
@@ -325,83 +330,87 @@ async def create_activity(
         "body": body,
     }
 
-    with logger.contextualize(activity_id=activity_id, activity_type=activity_type):
-        await EventStream.dispatch(
-            "activity.created",
-            project=project_name,
-            description=f"Created {activity_type} activity",
-            summary=summary,
-            store=activity_type not in DO_NOT_TRACK_ACTIVITIES,
-            user=user_name,
-            sender=sender,
-            sender_type=sender_type,
-            payload=event_payload,
-        )
+    if create_events:
+        with logger.contextualize(activity_id=activity_id, activity_type=activity_type):
+            await EventStream.dispatch(
+                "activity.created",
+                project=project_name,
+                description=f"Created {activity_type} activity",
+                summary=summary,
+                store=activity_type not in DO_NOT_TRACK_ACTIVITIES,
+                user=user_name,
+                sender=sender,
+                sender_type=sender_type,
+                payload=event_payload,
+            )
 
-        # Send inbox notifications
+            # Send inbox notifications
 
-        notify_important: list[str] = []
-        notify_normal: list[str] = []
-        _prj: ProjectEntity | None = None
-        for ref in references:
-            if ref.entity_type != "user":
-                continue
-            assert ref.entity_name is not None, "This should have been checked before"
-            if ref.reference_type == "author":
-                continue
-
-            if category := data.get("category"):
-                category = str(category).strip()
-                if _prj is None:
-                    _prj = await ProjectEntity.load(project_name)
-                try:
-                    _usr = await UserEntity.load(ref.entity_name)
-                except NotFoundException:
-                    # User does not exist, skip notification
+            notify_important: list[str] = []
+            notify_normal: list[str] = []
+            _prj: ProjectEntity | None = None
+            for ref in references:
+                if ref.entity_type != "user":
                     continue
-                accessible_categories = (
-                    await ActivityCategories.get_accessible_categories(
-                        _usr,
-                        project=_prj,
-                    )
+                assert ref.entity_name is not None, (
+                    "This should have been checked before"
                 )
-                if category not in accessible_categories:
-                    # Just for debugging purposes
-                    # logger.trace(
-                    #     f"Not notifying user {ref.entity_name} "
-                    #     f"about activity {activity_id} "
-                    #     f"due to inaccessible category '{category}'"
-                    # )
+                if ref.reference_type == "author":
                     continue
 
-            if (
-                ref.reference_type in ["mention", "watching"]
-                and activity_type != "status.change"
-            ):
-                notify_important.append(ref.entity_name)
-            elif ref.entity_name not in notify_important:
-                notify_normal.append(ref.entity_name)
+                if category := data.get("category"):
+                    category = str(category).strip()
+                    if _prj is None:
+                        _prj = await ProjectEntity.load(project_name)
+                    try:
+                        _usr = await UserEntity.load(ref.entity_name)
+                    except NotFoundException:
+                        # User does not exist, skip notification
+                        continue
+                    accessible_categories = (
+                        await ActivityCategories.get_accessible_categories(
+                            _usr,
+                            project=_prj,
+                        )
+                    )
+                    if category not in accessible_categories:
+                        # Just for debugging purposes
+                        # logger.trace(
+                        #     f"Not notifying user {ref.entity_name} "
+                        #     f"about activity {activity_id} "
+                        #     f"due to inaccessible category '{category}'"
+                        # )
+                        continue
 
-        notify_description = body.split("\n")[0]
-        if notify_important:
-            await EventStream.dispatch(
-                "inbox.message",
-                project=project_name,
-                description=notify_description,
-                summary={"isImportant": True},
-                recipients=notify_important,
-                store=False,
-                user=user_name,
-            )
-        if notify_normal:
-            await EventStream.dispatch(
-                "inbox.message",
-                project=project_name,
-                description=notify_description,
-                summary={"isImportant": False},
-                recipients=notify_normal,
-                store=False,
-                user=user_name,
-            )
+                if (
+                    ref.reference_type in ["mention", "watching"]
+                    and activity_type != "status.change"
+                ):
+                    notify_important.append(ref.entity_name)
+                elif ref.entity_name not in notify_important:
+                    notify_normal.append(ref.entity_name)
+
+            notify_description = body.split("\n")[0]
+            inbox_summary = {"activityId": activity_id, "activityType": activity_type}
+            if notify_important:
+                await EventStream.dispatch(
+                    "inbox.message",
+                    project=project_name,
+                    description=notify_description,
+                    summary={**inbox_summary, "isImportant": True},
+                    recipients=notify_important,
+                    store=False,
+                    user=user_name,
+                )
+            if notify_normal:
+                await EventStream.dispatch(
+                    "inbox.message",
+                    project=project_name,
+                    description=notify_description,
+                    summary={**inbox_summary, "isImportant": False},
+                    recipients=notify_normal,
+                    store=False,
+                    user=user_name,
+                )
 
     return activity_id

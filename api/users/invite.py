@@ -4,13 +4,18 @@ from typing import Annotated
 
 from fastapi import Request
 
-from ayon_server.api.dependencies import CurrentUser, UserName
+from ayon_server.api.dependencies import (
+    CurrentUser,
+    NoDelegatedAccess,
+    UserName,
+)
 from ayon_server.auth.models import LoginResponseModel
 from ayon_server.auth.session import Session
 from ayon_server.config.serverconfig import get_server_config
 from ayon_server.entities import UserEntity
 from ayon_server.exceptions import ForbiddenException
 from ayon_server.helpers.email import EmailTemplate
+from ayon_server.helpers.server_url import get_server_url
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.types import Field, OPModel
@@ -28,7 +33,7 @@ class InviteUserRequest(OPModel):
     ] = None
 
 
-@router.post("/{user_name}/invite")
+@router.post("/{user_name}/invite", dependencies=[NoDelegatedAccess])
 async def invite_user(
     current_user: CurrentUser,
     user_name: UserName,
@@ -40,7 +45,7 @@ async def invite_user(
 
     user = await UserEntity.load(user_name)
 
-    server_url = server_url_from_request(request)
+    server_url = await get_server_url() or server_url_from_request(request)
     server_config = await get_server_config()
     password_enabled = (not server_config.authentication.hide_password_auth) and (
         not user.data.get("disablePasswordLogin", False)
@@ -75,12 +80,19 @@ async def invite_user(
         tplvars,
         base_url=server_url,
     )
+    text = await template.render_template(
+        "user_invite.jinja",
+        tplvars,
+        base_url=server_url,
+        plain=True,
+    )
 
     subject = f"You have been invited to join {studio_name} Ayon server"
 
     await user.save()
     await user.send_mail(
         subject=subject,
+        text=text,
         html=body,
     )
     logger.info(f"Sent invitation email to {user.attrib.email}")

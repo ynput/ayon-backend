@@ -12,8 +12,13 @@ from ayon_server.auth.utils import (
     validate_password,
 )
 from ayon_server.constraints import Constraints
-from ayon_server.entities.core import TopLevelEntity, attribute_library
+from ayon_server.entities.core import TopLevelEntity
 from ayon_server.entities.models import ModelSet
+from ayon_server.entities.models.user import (
+    UserModel,
+    UserPatchModel,
+    UserPostModel,
+)
 from ayon_server.entities.project import ProjectEntity
 from ayon_server.exceptions import (
     ConstraintViolationException,
@@ -27,12 +32,12 @@ from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
 from ayon_server.types import AccessType
-from ayon_server.utils import SQLTool, dict_exclude
+from ayon_server.utils import SQLTool
 from ayon_server.utils.strings import camelize
 
 if TYPE_CHECKING:
     from ayon_server.api.clientinfo import ClientInfo
-    from ayon_server.auth.session import SessionModel
+    from ayon_server.auth.session import DelegatedAccess, SessionModel
     from ayon_server.entities.project import ProjectEntity
 
 
@@ -40,11 +45,14 @@ class SessionInfo:
     is_api_key: bool = False
     token: str
     client_info: Optional["ClientInfo"] = None
+    delegated: Optional["DelegatedAccess"] = None
 
     def __init__(self, session: "SessionModel") -> None:
         self.is_api_key = session.is_api_key
         self.client_info = session.client_info
         self.token = session.token
+        # Set when an application acts as the user, instead of the user
+        self.delegated = session.delegated
 
     def __repr__(self) -> str:
         return f"SessionInfo(is_api_key={self.is_api_key})"
@@ -69,7 +77,10 @@ async def validate_access_groups(user_data: dict[str, Any]) -> None:
 
     res = await Postgres.fetch("SELECT name FROM public.access_groups")
     existing_access_groups = {row["name"] for row in res}
-    existing_projects = {p.name for p in await get_project_list(with_skeleton=True)}
+    # Not the cached project list: it is refreshed after the commit, and a
+    # project created in this transaction (deploy) gets its users assigned here
+    res = await Postgres.fetch("SELECT name FROM public.projects")
+    existing_projects = {row["name"] for row in res}
 
     # clean up non-existing groups and projects
 
@@ -104,9 +115,15 @@ async def validate_access_groups(user_data: dict[str, Any]) -> None:
         user_data["defaultAccessGroups"] = default_access_groups
 
 
-class UserEntity(TopLevelEntity):
+class UserEntity(TopLevelEntity[UserModel]):
     entity_type: str = "user"
-    model = ModelSet("user", attribute_library["user"], has_id=False)
+    model = ModelSet(
+        "user",
+        UserModel,
+        UserPostModel,
+        UserPatchModel,
+        dynamic_fields=["ui_exposure_level"],
+    )
     was_active: bool = False
     was_admin: bool = False
     was_manager: bool = False
@@ -117,7 +134,7 @@ class UserEntity(TopLevelEntity):
     # project_name[access_type]: [path1, path2, ...]
     path_access_cache: dict[str, dict[AccessType, list[str]]] | None = None
     save_hooks: list[Callable[["UserEntity"], Awaitable[None]]] = []
-    _teams: set[str] | None = None
+    _teams: dict[str, set[str]] | None = None
 
     _original_email: str | None = None
     _original_avatar_url: str | None = None
@@ -245,9 +262,7 @@ class UserEntity(TopLevelEntity):
                         )
 
             if self.exists:
-                data = dict_exclude(
-                    self.dict(exclude_none=True), ["ctime", "name", "own_attrib"]
-                )
+                data = self.fields_to_save(["ctime", "name"])
                 await Postgres.execute(
                     *SQLTool.update(
                         "public.users",
@@ -256,12 +271,8 @@ class UserEntity(TopLevelEntity):
                     )
                 )
             else:
-                await Postgres.execute(
-                    *SQLTool.insert(
-                        "users",
-                        **dict_exclude(self.dict(exclude_none=True), ["own_attrib"]),
-                    )
-                )
+                data = self.fields_to_save([])
+                await Postgres.execute(*SQLTool.insert("users", **data))
                 self.exists = True
 
             if (
@@ -307,10 +318,17 @@ class UserEntity(TopLevelEntity):
         projects = await get_project_list()
         async with Postgres.acquire(force_new=True):
             for project in projects:
+                # The search rows are marked outdated (assignees are indexed)
                 query = f"""
-                    UPDATE project_{project.name}.tasks SET
-                    assignees = array_remove(assignees, '{self.name}')
-                    WHERE '{self.name}' = any(assignees)
+                    WITH unassigned AS (
+                        UPDATE project_{project.name}.tasks SET
+                        assignees = array_remove(assignees, '{self.name}')
+                        WHERE '{self.name}' = any(assignees)
+                        RETURNING id
+                    )
+                    UPDATE project_{project.name}.entity_search
+                    SET updated_at = NULL
+                    WHERE entity_id IN (SELECT id FROM unassigned)
                 """
                 try:
                     await Postgres.execute(query)
@@ -521,6 +539,8 @@ class UserEntity(TopLevelEntity):
     def get_teams(self, project: "ProjectEntity") -> set[str]:
         """Get teams the user is part of in a given project."""
         if self._teams is None:
+            self._teams = {}
+        if project.name not in self._teams:
             result = set()
             teams = project.data.get("teams", [])
             for team in teams:
@@ -529,8 +549,8 @@ class UserEntity(TopLevelEntity):
                     if member.get("name") == self.name:
                         result.add(team["name"])
                         break
-            self._teams = result
-        return self._teams
+            self._teams[project.name] = result
+        return self._teams[project.name]
 
     def get_guest_access(self, **kwargs: Any) -> dict[str, Any] | None:
         """Get guest access for the user."""

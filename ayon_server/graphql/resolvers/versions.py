@@ -12,32 +12,69 @@ from ayon_server.graphql.resolvers.common import (
     ARGFirst,
     ARGHasLinks,
     ARGIds,
+    ARGIncludeInternalFolder,
     ARGLast,
     ColumnMetadata,
     FieldInfo,
     argdesc,
     create_folder_access_list,
+    folder_subtree_condition,
+    get_folder_fields_block,
     get_has_links_conds,
+    get_product_fields_block,
     resolve,
     sortdesc,
 )
-from ayon_server.graphql.resolvers.pagination import create_pagination
+from ayon_server.graphql.resolvers.pagination import (
+    OrderBy,
+    create_pagination,
+    get_sort_keys,
+    sort_columns,
+    with_tiebreakers,
+)
 from ayon_server.graphql.types import Info
-from ayon_server.sqlfilter import QueryFilter, build_filter
+from ayon_server.helpers.hierarchy_cache import AYON_INTERNAL_FOLDER_NAME
+from ayon_server.sqlfilter import (
+    QueryCondition,
+    QueryFilter,
+    build_condition,
+    build_filter,
+    filter_columns,
+)
 from ayon_server.types import (
     validate_name_list,
     validate_status_list,
     validate_user_name_list,
 )
-from ayon_server.utils import SQLTool, slugify
+from ayon_server.utils import SQLTool
 
+from .common import (
+    ARGTextSearch,
+    ARGTextSearchScope,
+    ARGVisibility,
+    EntityVisibility,
+    build_search_conditions,
+    build_text_search,
+    latest_comments_sql,
+)
+from .featured_versions import (
+    CandidateCondition,
+    done_statuses_cte,
+    featured_version_id,
+    featured_version_joins,
+)
 from .field_stats import (
     MetricTargetInput,
     generate_field_stats,
     generate_specific_stats_columns,
     generate_stats_columns,
 )
-from .sorting import get_attrib_sort_case, get_status_sort_case
+from .sorting import (
+    get_attrib_sort_case,
+    get_folder_types_sort_case,
+    get_status_sort_case,
+    get_task_types_sort_case,
+)
 
 SORT_OPTIONS = {
     "author": "versions.author",
@@ -56,6 +93,264 @@ SORT_OPTIONS = {
     "taskType": "tasks.task_type",
     "path": "",  # special case handled in the code (is here for docs)
 }
+
+# Joins the sortable columns come from. Sort keys that aren't listed here
+# (and attrib.* sorting) are columns of the versions table itself.
+SORT_JOINS = {
+    "productType": ("products",),
+    "productBaseType": ("products",),
+    "productName": ("products",),
+    "folderName": ("folders",),
+    "folderType": ("folders",),
+    "taskName": ("tasks",),
+    "taskType": ("tasks",),
+    "path": ("folder_ex", "products"),
+}
+
+# Backwards-compat fallback for projects with NULL product_base_type
+PRODUCT_BASE_TYPE = "COALESCE(products.product_base_type, products.product_type)"
+
+# Columns of the `filter` argument that don't live on the versions table:
+# the expression that provides them, and the join it comes from.
+FILTER_COLUMN_SOURCES = {
+    "product_type": ("products.product_type", "products"),
+    "product_base_type": (PRODUCT_BASE_TYPE, "products"),
+    "task_type": ("tasks.task_type", "tasks"),
+    "folder_type": ("folders.folder_type", "folders"),
+    "hero_version_id": ("hv.hero_version_id", "hv"),
+}
+
+
+def _filter_active_conditions(fq: QueryFilter) -> list[QueryCondition]:
+    """Conditions on the active state that every matching version meets.
+
+    Only conditions joined by AND (directly or in nested AND groups)
+    are returned, a condition in an OR group doesn't have to be met.
+    """
+    if fq.operator != "and" and len(fq.conditions) > 1:
+        return []
+    result: list[QueryCondition] = []
+    for condition in fq.conditions:
+        if isinstance(condition, QueryFilter):
+            result.extend(_filter_active_conditions(condition))
+        elif condition.key == "active":
+            result.append(condition)
+    return result
+
+
+def active_candidate_condition(
+    ids: list[str] | None,
+    visibility: EntityVisibility,
+    filter: str | None,
+) -> CandidateCondition | None:
+    """Limit the latest / latest done / hero candidates by active state.
+
+    The featured version of a product is picked before the conditions
+    of the query are applied. Without this, a query for active versions
+    only would return nothing for a product whose newest version is
+    inactive, instead of its latest active version.
+
+    Only the active state applies to the candidates: an inactive version
+    is as good as deleted for a query that leaves it out. Other conditions
+    (status, tags, ...) don't change which version is the latest.
+    """
+    conditions: list[CandidateCondition] = []
+
+    # Visibility is not applied when ids are given
+    if ids is None:
+        if visibility == EntityVisibility.VISIBLE:
+            conditions.append(lambda alias: f"{alias}.active")
+        elif visibility == EntityVisibility.HIDDEN:
+            # Every version of an inactive product or folder is hidden
+            conditions.append(
+                lambda alias: (
+                    f"(NOT {alias}.active"
+                    " OR NOT products.active"
+                    " OR NOT folder_ex.active)"
+                )
+            )
+
+    if filter:
+        fq = QueryFilter(**json.loads(filter))
+        if active_conditions := _filter_active_conditions(fq):
+            conditions.append(
+                lambda alias: " AND ".join(
+                    build_condition(c, column_whitelist=["active"], table_prefix=alias)
+                    for c in active_conditions
+                )
+            )
+
+    if not conditions:
+        return None
+    return lambda alias: " AND ".join(c(alias) for c in conditions)
+
+
+def available_joins(
+    project_name: str,
+    candidate_condition: CandidateCondition | None = None,
+) -> dict[str, str]:
+    """Every join the versions query can use, keyed by its SQL alias.
+
+    Order matters: joins are emitted in the order they are defined here,
+    so a join may only reference the versions table or an alias above it.
+
+    `candidate_condition` limits the versions the latest / latest done /
+    hero version of a product is picked from (see featured_version_joins).
+    """
+    return {
+        "products": f"""
+            INNER JOIN project_{project_name}.products AS products
+            ON products.id = versions.product_id
+            """,
+        "folder_ex": f"""
+            INNER JOIN project_{project_name}.exported_attributes AS folder_ex
+            ON folder_ex.folder_id = products.folder_id
+            """,
+        "folders": f"""
+            INNER JOIN project_{project_name}.folders AS folders
+            ON folders.id = products.folder_id
+            """,
+        "tasks": f"""
+            LEFT JOIN project_{project_name}.tasks AS tasks
+            ON tasks.id = versions.task_id
+            """,
+        "gav": """
+            INNER JOIN guest_accessible_versions AS gav
+            ON gav.entity_id = versions.id
+            """,
+        # One version per folder, resolved by the latestPerFolder CTE.
+        # Looked up via the unique version_creation_order_idx.
+        "lvpf": """
+            INNER JOIN latest_versions_per_folder AS lvpf
+            ON lvpf.creation_order = versions.creation_order
+            """,
+        # A correlated LATERAL fetch (indexed via activity_origin_desc_idx on
+        # entity_type, entity_id, created_at DESC) instead of a CTE that
+        # aggregates every version's comments project-wide and then joins
+        # that back in: with several other LATERAL joins (rv/lv/ldv/hv)
+        # already forcing this query into a nested-loop-heavy plan, postgres
+        # was never promoting that join to a hash join, and instead
+        # rescanning the whole aggregated comment set per output row.
+        "comments": f"""
+            LEFT JOIN LATERAL (
+                SELECT {latest_comments_sql(project_name, "version", "versions.id")}
+                AS comments
+            ) comments ON true
+            """,
+        # A correlated LATERAL probe (indexed on activity_references.entity_id)
+        # instead of a "reviewables" CTE: the CTE gets referenced twice here
+        # (column + filter), which forces postgres to materialize it, i.e.
+        # compute reviewable status for every version in the whole project
+        # before pagination is applied, rather than per-row on demand.
+        "rv": f"""
+            LEFT JOIN LATERAL (
+                SELECT entity_id AS id
+                FROM project_{project_name}.activity_feed
+                WHERE entity_type = 'version'
+                AND activity_type = 'reviewable'
+                AND entity_id = versions.id
+                LIMIT 1
+            ) rv ON true
+            """,
+        "hv": f"""
+            LEFT JOIN LATERAL (
+                SELECT
+                    versions.id AS id,
+                    hero_versions.id AS hero_version_id
+                FROM project_{project_name}.versions AS hero_versions
+                WHERE hero_versions.product_id = versions.product_id
+                AND hero_versions.version < 0
+                AND ABS(hero_versions.version) = versions.version
+                LIMIT 1
+            ) hv ON true
+            """,
+        **featured_version_joins(project_name, "versions", candidate_condition),
+    }
+
+
+class Joins:
+    """Joins used by a single versions query, tracked by what needs them.
+
+    Every join is requested by its SQL alias, along with the reason:
+
+      - `for_filter` - one of the WHERE conditions references it
+      - `for_sort`   - one of the ORDER BY expressions references it
+      - `for_output` - a requested field needs one of its columns
+
+    The query is built in stages and each stage takes only what it needs:
+    latestPerFolder reduces the set to one version per folder using
+    `filtering`, the page CTE picks the rows to return using `selecting`,
+    and the main query hydrates that page using `all`. That is what keeps
+    the LATERALs out of the first two stages - being correlated, they
+    would otherwise be evaluated for every version the filters match,
+    rather than once per returned row.
+    """
+
+    def __init__(
+        self,
+        project_name: str,
+        candidate_condition: CandidateCondition | None = None,
+    ) -> None:
+        self._available = available_joins(project_name, candidate_condition)
+        self._for_filter: set[str] = set()
+        self._for_sort: set[str] = set()
+        self._for_output: set[str] = set()
+        self._extra: list[str] = []
+
+    def for_filter(self, *aliases: str) -> None:
+        self._for_filter.update(aliases)
+
+    def for_sort(self, *aliases: str) -> None:
+        self._for_sort.update(aliases)
+
+    def for_output(self, *aliases: str) -> None:
+        self._for_output.update(aliases)
+
+    def replace_filtering(self, *aliases: str) -> None:
+        """Drop the filtering joins in favour of ones that subsume them.
+
+        latestPerFolder bakes every condition - and the joins those
+        conditions needed - into a CTE of its own, so from that point on
+        joining that CTE is all the filtering the query has left to do.
+        """
+        self._for_filter = set(aliases)
+
+    def add(self, *sql: str) -> None:
+        """Add ready-made joins that only the main query needs.
+
+        Used for the dynamically built folder/product field blocks.
+        """
+        self._extra.extend(sql)
+
+    def _emit(self, aliases: set[str]) -> list[str]:
+        return [sql for alias, sql in self._available.items() if alias in aliases]
+
+    @property
+    def filtering(self) -> list[str]:
+        """Joins needed to evaluate the WHERE conditions."""
+        return self._emit(self._for_filter)
+
+    @property
+    def selecting(self) -> list[str]:
+        """Joins needed to pick and order the rows of a page."""
+        return self._emit(self._for_filter | self._for_sort)
+
+    @property
+    def hydrating(self) -> list[str]:
+        """Joins of a main query whose rows come from the page CTE.
+
+        The page has already been filtered, so re-joining anything that
+        only filters would just give the planner a second, wider way to
+        reach the same rows - and a chance to run the LATERALs against
+        that one instead of against the page.
+        """
+        return self._emit(self._for_sort | self._for_output) + self._extra
+
+    @property
+    def all(self) -> list[str]:
+        """Joins of a main query that filters the rows itself."""
+        used = self._for_filter | self._for_sort | self._for_output
+        return self._emit(used) + self._extra
 
 
 async def get_versions(
@@ -111,6 +406,10 @@ async def get_versions(
         bool | None,
         argdesc("Filter versions that have reviewables"),
     ] = None,
+    has_hero: Annotated[
+        bool | None,
+        argdesc("Filter versions that have a hero version"),
+    ] = None,
     featured_only: Annotated[
         list[str] | None,
         argdesc(
@@ -122,12 +421,7 @@ async def get_versions(
     ] = None,
     featured_only_entity_type: Annotated[
         str,
-        argdesc(
-            """
-            Specify entity type to group featured versions
-            (either product or folder).
-            """
-        ),
+        argdesc("Deprecated and noop"),
     ] = "product",
     latest_per_folder: Annotated[
         bool,
@@ -144,6 +438,8 @@ async def get_versions(
         str | None,
         argdesc("Fuzzy text search filter"),
     ] = None,
+    text_search: ARGTextSearch = None,
+    text_search_scope: ARGTextSearchScope = None,
     filter: Annotated[
         str | None,
         argdesc("Filter tasks using QueryFilter"),
@@ -160,8 +456,12 @@ async def get_versions(
         str | None,
         argdesc("Filter versions by their product using QueryFilter"),
     ] = None,
-    sort_by: Annotated[
+    representation_filter: Annotated[
         str | None,
+        argdesc("Filter versions by their representations using QueryFilter"),
+    ] = None,
+    sort_by: Annotated[
+        list[str] | None,
         sortdesc(SORT_OPTIONS),
     ] = None,
     calculate_statistics: Annotated[
@@ -171,6 +471,8 @@ async def get_versions(
         list[MetricTargetInput] | None,
         argdesc("Map of attribute names to lists of desired statistical aggregations"),
     ] = None,
+    include_internal_folder: ARGIncludeInternalFolder = False,
+    visibility: ARGVisibility = EntityVisibility.ALL,
 ) -> VersionsConnection:
     """Return a list of versions."""
 
@@ -179,30 +481,26 @@ async def get_versions(
     user = info.context["user"]
     fields = FieldInfo(info, ["versions.edges.node", "version"])
 
+    use_folder_query = False
+
     #
     # SQL
     #
 
     sql_cte = []
     sql_conditions = []
-    sql_joins = [
-        f"""
-        INNER JOIN project_{project_name}.products AS products
-        ON products.id = versions.product_id
-        """,
-        f"""
-        INNER JOIN project_{project_name}.exported_attributes AS folder_ex
-        ON folder_ex.folder_id = products.folder_id
-        """,
-        f"""
-        INNER JOIN project_{project_name}.folders AS folders
-        ON folders.id = products.folder_id
-        """,
-        f"""
-        LEFT JOIN project_{project_name}.tasks AS tasks
-        ON tasks.id = versions.task_id
-        """,
-    ]
+
+    # latestOnly / featuredOnly / isLatest pick the versions of the active
+    # state the query asks for (visibility or 'active' in the filter)
+    joins = Joins(
+        project_name,
+        active_candidate_condition(ids, visibility, filter),
+    )
+    # products is unconditional in both roles: it is the root every
+    # folder-side join hangs off (they all match on products.folder_id)
+    # and what latestPerFolder groups by, and it supplies output columns.
+    joins.for_filter("products")
+    joins.for_output("products", "folder_ex", "folders", "tasks")
 
     sql_columns = [
         "versions.*",
@@ -212,83 +510,26 @@ async def get_versions(
     ]
 
     if fields.any_endswith("latestComments"):
-        sql_cte.append(
-            f"""
-            comments AS (
-                SELECT
-                    entity_id,
-                    json_agg(
-                        json_build_object(
-                            'activity_id', activity_id,
-                            'body', body,
-                            'author', author,
-                            'created_at', created_at
-                        )
-                        ORDER BY created_at DESC
-                    ) AS comments
-                FROM (
-                    SELECT
-                        activity_id,
-                        entity_id,
-                        body,
-                        activity_data->>'author' AS author,
-                        created_at,
-                        row_number() OVER (
-                            PARTITION BY entity_id
-                            ORDER BY created_at DESC
-                        ) AS rn
-                    FROM project_{project_name}.activity_feed
-                    WHERE activity_type = 'comment'
-                    AND entity_type = 'version'
-                    AND reference_type = 'origin'
-                ) x
-                WHERE rn <= 5
-                GROUP BY entity_id
-            )
-            """
-        )
-        sql_joins.append(
-            """
-            LEFT JOIN comments
-            ON comments.entity_id = versions.id
-            """
-        )
+        joins.for_output("comments")
         sql_columns.append("comments.comments AS latest_comments")
 
     if fields.any_endswith("hasReviewables") or (has_reviewables is not None):
-        sql_cte.append(
-            f"""
-            reviewables AS (
-                SELECT entity_id FROM project_{project_name}.activity_feed
-                WHERE entity_type = 'version'
-                AND activity_type = 'reviewable'
-            )
-            """
-        )
-
-        sql_columns.append(
-            """
-            EXISTS (
-            SELECT 1 FROM reviewables WHERE entity_id = versions.id
-            ) AS has_reviewables
-            """
-        )
+        joins.for_output("rv")
+        sql_columns.append("rv IS NOT NULL AS has_reviewables")
 
         if has_reviewables is not None:
+            joins.for_filter("rv")
             if has_reviewables:
-                sql_conditions.append(
-                    "EXISTS (SELECT 1 FROM reviewables WHERE entity_id = versions.id)"
-                )
+                sql_conditions.append("rv IS NOT NULL")
             else:
-                sql_conditions.append(
-                    "NOT EXISTS (SELECT 1 FROM reviewables WHERE entity_id = versions.id)"  # noqa 501
-                )
+                sql_conditions.append("rv IS NULL")
 
     #
     # Direct, version-specific filtering
     #
 
     # Empty overrides. Skip querying
+    # TODO: is this deprecated?
     if ids == ["0" * 32]:
         return VersionsConnection(edges=[])
 
@@ -296,6 +537,23 @@ async def get_versions(
         if not ids:
             return VersionsConnection()
         sql_conditions.append(f"versions.id IN {SQLTool.id_array(ids)}")
+    else:
+        if not include_internal_folder:
+            joins.for_filter("folder_ex")
+            sql_conditions.append(
+                f"NOT starts_with(folder_ex.path, '{AYON_INTERNAL_FOLDER_NAME}')"
+            )
+
+        if visibility == EntityVisibility.VISIBLE:
+            joins.for_filter("folder_ex")
+            sql_conditions.append(
+                "(products.active and folder_ex.active and versions.active)"
+            )
+        elif visibility == EntityVisibility.HIDDEN:
+            joins.for_filter("folder_ex")
+            sql_conditions.append(
+                "(NOT products.active or NOT folder_ex.active or NOT versions.active)"
+            )
 
     if version:
         sql_conditions.append(f"versions.version = {version}")
@@ -340,36 +598,11 @@ async def get_versions(
             return VersionsConnection()
 
         if include_folder_children:
-            sql_cte.append(
-                f"""
-                top_folder_paths AS (
-                    SELECT path FROM project_{project_name}.hierarchy
-                    WHERE id IN {SQLTool.id_array(folder_ids)}
+            joins.for_filter("folder_ex")
+            sql_conditions.append(
+                await folder_subtree_condition(
+                    project_name, folder_ids, "folder_ex.path"
                 )
-                """
-            )
-
-            sql_cte.append(
-                f"""
-                child_folder_ids AS (
-                    SELECT id FROM project_{project_name}.hierarchy
-                    WHERE EXISTS (
-                        SELECT 1 FROM top_folder_paths
-                        WHERE project_{project_name}.hierarchy.path
-                        LIKE top_folder_paths.path || '/%'
-                    )
-                    OR project_{project_name}.hierarchy.path = ANY(
-                        SELECT path FROM top_folder_paths
-                    )
-                )
-                """
-            )
-
-            sql_joins.append(
-                """
-                INNER JOIN child_folder_ids AS cfi
-                ON cfi.id = products.folder_id
-                """
             )
 
         else:
@@ -378,73 +611,31 @@ async def get_versions(
             )
 
     #
-    # Always-on CTEs (to get latest and hero versions)
+    # Latest / latest done / hero versions logic
     #
 
-    sql_cte.extend(
-        [
-            f"""
-            latest_versions AS (
-                SELECT DISTINCT ON (product_id) id, version, product_id
-                FROM project_{project_name}.versions
-                WHERE version >= 0
-                ORDER BY product_id, creation_order DESC
-            )
-            """,
-            f"""
-            done_statuses AS (
-                SELECT name from project_{project_name}.statuses
-                WHERE data->>'state' = 'done'
-            )
-            """,
-            f"""
-            latest_done_versions AS (
-                SELECT DISTINCT ON (v.product_id) v.id, v.version, v.product_id
-                FROM project_{project_name}.versions v
-                JOIN done_statuses ds
-                ON v.status = ds.name
-                WHERE v.version >= 0
-                ORDER BY v.product_id, v.creation_order DESC
-            )
-            """,
-            f"""
-            hero_versions AS (
-                SELECT version.id id, hero_version.id AS hero_version_id
-                FROM project_{project_name}.versions AS version
-                JOIN project_{project_name}.versions AS hero_version
-                ON hero_version.product_id = version.product_id
-                AND hero_version.version < 0
-                AND ABS(hero_version.version) = version.version
-            )
-            """,
-        ]
-    )
+    if (
+        fields.any_endswith("isLatest")
+        or fields.any_endswith("isLatestDone")
+        or fields.any_endswith("heroVersionId")
+        or latest_only
+        or hero_only
+        or hero_or_latest_only
+        or featured_only
+    ):
+        sql_cte.append(done_statuses_cte(project_name))
 
-    # Map versions to their hero versions
+        joins.for_output("lv", "ldv", "hv")
 
-    sql_joins.append(
-        """
-        LEFT JOIN hero_versions
-        ON hero_versions.id = versions.id
-        """
-    )
-    sql_columns.append("hero_versions.hero_version_id AS hero_version_id")
-
-    sql_joins.append(
-        """
-        LEFT JOIN latest_versions AS lv
-        ON lv.id = versions.id
-        """
-    )
-    sql_columns.append("lv IS NOT NULL AS is_latest")
-
-    sql_joins.append(
-        """
-        LEFT JOIN latest_done_versions AS ldv
-        ON ldv.id = versions.id
-        """
-    )
-    sql_columns.append("ldv IS NOT NULL AS is_latest_done")
+        sql_columns.extend(
+            [
+                "hv.hero_version_id AS hero_version_id",
+                # lv / ldv hold the id of the product's latest (done)
+                # version on every row of the product
+                "COALESCE(versions.id = lv.id, FALSE) AS is_latest",
+                "COALESCE(versions.id = ldv.id, FALSE) AS is_latest_done",
+            ]
+        )
 
     #
     # Filtering by latest / hero versions
@@ -452,19 +643,23 @@ async def get_versions(
     #
 
     if latest_only:
-        sql_conditions.append("lv.id IS NOT NULL")
+        joins.for_filter("lv")
+        sql_conditions.append("versions.id = lv.id")
 
     elif hero_only:
         # This returns actual (negative) hero versions only
-        # Not versions that point to hero via hero_versions CTE
+        # Not versions that point to hero via hero_versions
         sql_conditions.append("versions.version < 0")
 
     elif hero_or_latest_only:
         # Same as above, but include latest if no hero exists
         # This is provided mainly for backward compatibility and the pipeline
         # The frontend uses new featuredVersion filter instead
+        sql_conditions.append("(versions.version < 0 OR versions.version IS NOT NULL)")
 
-        sql_conditions.append("(versions.version < 0 OR lv IS NOT NULL)")
+    elif has_hero:
+        joins.for_filter("hv")
+        sql_conditions.append("hv.id IS NOT NULL")
 
     #
     # Filtering by featured versions
@@ -474,77 +669,9 @@ async def get_versions(
         if not featured_only:
             return VersionsConnection()
 
-        # for every product, select only one version based on the order
-        # of flags in featured_only.
-
-        where_clauses = []
-        order_clause = "CASE "
-        for idx, flag in enumerate(featured_only):
-            if flag not in ("hero", "latestDone", "latest"):
-                raise BadRequestException(
-                    "Invalid featuredOnly value: "
-                    f"'{flag}'. Must be one of 'hero', 'latestDone', 'latest'."
-                )
-            if flag == "hero":
-                where_clauses.append("hv.id IS NOT NULL")
-                order_clause += f"WHEN hv.id IS NOT NULL THEN {idx} "
-            elif flag == "latestDone":
-                where_clauses.append("ldv.id IS NOT NULL")
-                order_clause += f"WHEN ldv.id IS NOT NULL THEN {idx} "
-            elif flag == "latest":
-                where_clauses.append("lv.id IS NOT NULL")
-                order_clause += f"WHEN lv.id IS NOT NULL THEN {idx} "
-
-        order_clause += f"ELSE {len(featured_only)} END"
-
-        if featured_only_entity_type == "product":
-            sql_cte.append(
-                f"""
-                featured_versions AS (
-                    SELECT DISTINCT ON (versions.product_id) versions.id
-                    FROM project_{project_name}.versions AS versions
-                    LEFT JOIN latest_versions AS lv
-                    ON lv.id = versions.id
-                    LEFT JOIN latest_done_versions AS ldv
-                    ON ldv.id = versions.id
-                    LEFT JOIN hero_versions AS hv
-                    ON hv.id = versions.id
-                    WHERE {" OR ".join(where_clauses)}
-                    ORDER BY versions.product_id, {order_clause}
-                )
-                """
-            )
-        elif featured_only_entity_type == "folder":
-            sql_cte.append(
-                f"""
-                featured_versions AS (
-                    SELECT DISTINCT ON (products.folder_id) versions.id
-                    FROM project_{project_name}.versions AS versions
-                    JOIN project_{project_name}.products AS products
-                    ON products.id = versions.product_id
-                    LEFT JOIN latest_versions AS lv
-                    ON lv.id = versions.id
-                    LEFT JOIN latest_done_versions AS ldv
-                    ON ldv.id = versions.id
-                    LEFT JOIN hero_versions AS hv
-                    ON hv.id = versions.id
-                    WHERE {" OR ".join(where_clauses)}
-                    ORDER BY products.folder_id, {order_clause}
-                )
-                """
-            )
-        else:
-            raise BadRequestException(
-                "Invalid featuredByEntity value: "
-                f"'{featured_only_entity_type}'. Must be one of 'product', 'folder'."
-            )
-
-        sql_joins.append(
-            """
-            INNER JOIN featured_versions AS fv
-            ON fv.id = versions.id
-            """
-        )
+        aliases, featured_id = featured_version_id(featured_only)
+        joins.for_filter(*aliases)
+        sql_conditions.append(f"versions.id = {featured_id}")
 
     #
     # Filtering by links
@@ -597,16 +724,13 @@ async def get_versions(
                     )
                 """
             )
-        sql_joins.append(
-            """
-            INNER JOIN guest_accessible_versions AS gav
-            ON gav.entity_id = versions.id
-            """
-        )
+        # The join itself is the filter
+        joins.for_filter("gav")
 
     elif not user.is_manager:
         access_list = await create_folder_access_list(root, info)
         if access_list is not None:
+            joins.for_filter("folder_ex")
             sql_conditions.append(
                 f"folder_ex.path like ANY ('{{ {','.join(access_list)} }}')"
             )
@@ -616,30 +740,28 @@ async def get_versions(
     #
 
     if search:
-        terms = slugify(search, make_set=True, min_length=2, split_chars=" ")
+        joins.for_filter("folder_ex")
+        if cond := build_search_conditions(
+            search,
+            ["products.name", "products.product_type", "folder_ex.path"],
+            version_check=True,
+        ):
+            sql_conditions.append(cond)
 
-        for term in terms:
-            sub_conditions = []
-            if term.isdigit():
-                sub_conditions.append(f"versions.version = {int(term)}")
-            elif term.startswith("v") and term[1:].isdigit():
-                sub_conditions.append(f"versions.version = {int(term[1:])}")
-
-            sub_conditions.append(f"products.name ILIKE '%{term}%'")
-            sub_conditions.append(f"products.product_type ILIKE '%{term}%'")
-            sub_conditions.append(f"folder_ex.path ILIKE '%{term}%'")
-
-            condition = " OR ".join(sub_conditions)
-            sql_conditions.append(f"({condition})")
+    if text_search:
+        cte, condition = await build_text_search(
+            info.context["user"],
+            project_name,
+            "version",
+            text_search,
+            text_search_scope,
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
 
     #
     # Filter
     #
-
-    # Backwards-compat fallback for projects with NULL product_base_type
-    product_base_type_expr = (
-        "COALESCE(products.product_base_type, products.product_type)"
-    )
 
     if filter:
         column_whitelist = [
@@ -672,14 +794,14 @@ async def get_versions(
             column_whitelist=column_whitelist,
             table_prefix="versions",
             column_map={
-                "product_type": "products.product_type",
-                "product_base_type": product_base_type_expr,
-                "task_type": "tasks.task_type",
-                "folder_type": "folders.folder_type",
-                "hero_version_id": "hero_versions.hero_version_id",
+                column: expression
+                for column, (expression, _) in FILTER_COLUMN_SOURCES.items()
             },
         ):
             sql_conditions.append(fcond)
+            for column in filter_columns(fq):
+                if source := FILTER_COLUMN_SOURCES.get(column):
+                    joins.for_filter(source[1])
 
     if product_filter:
         column_whitelist = [
@@ -706,7 +828,7 @@ async def get_versions(
             column_whitelist=column_whitelist,
             table_prefix="products",
             column_map={
-                "product_base_type": product_base_type_expr,
+                "product_base_type": PRODUCT_BASE_TYPE,
             },
         ):
             sql_conditions.append(fcond)
@@ -737,6 +859,7 @@ async def get_versions(
             table_prefix="tasks",
         ):
             sql_conditions.append(fcond)
+            joins.for_filter("tasks")
 
     if folder_filter:
         column_whitelist = [
@@ -764,52 +887,138 @@ async def get_versions(
             column_map={"attrib": "folder_ex.attrib"},
         ):
             sql_conditions.append(fcond)
+            joins.for_filter("folders", "folder_ex")
+            use_folder_query = True
+
+    representation_filter_conditions = []
+    if representation_filter:
+        column_whitelist = [
+            "id",
+            "name",
+            "version_id",
+            "files",
+            "attrib",
+            "data",
+            "traits",
+            "status",
+            "tags",
+            "active",
+            "created_at",
+            "updated_at",
+        ]
+
+        fdata = json.loads(representation_filter)
+        fq = QueryFilter(**fdata)
+        if fcond := build_filter(
+            fq,
+            column_whitelist=column_whitelist,
+            table_prefix="representations",
+        ):
+            representation_filter_conditions.append(fcond)
+
+    if representation_filter_conditions:
+        sql_conditions.append(
+            f"""
+                EXISTS (
+                    SELECT 1
+                    FROM project_{project_name}.representations AS representations
+                    {
+                SQLTool.conditions(
+                    ["representations.version_id = versions.id"]
+                    + representation_filter_conditions
+                )
+            }
+                )
+                """
+        )
 
     #
     # Latest version per folder (from the set matching all filters above)
     #
 
     if latest_per_folder:
+        # creation_order is unique and monotonic within a project, so the
+        # highest one in a folder *is* the folder's latest version, and
+        # max() over a hash aggregate (one entry per folder) replaces what
+        # DISTINCT ON (folder_id) can only do as a full sort of every
+        # matching version.
+        #
+        # joins.filtering keeps out everything the conditions don't need,
+        # which matters most for the LATERALs feeding latestComments /
+        # isLatest / hasReviewables: they are correlated subqueries, so
+        # having them in here means running them once per version in the
+        # project rather than once per returned row.
+        #
+        # Excluding hero versions as they mess with creation order
         sql_cte.append(
             f"""
-            latest_matching_versions AS (
-                SELECT DISTINCT ON (products.folder_id) versions.id
+            latest_versions_per_folder AS MATERIALIZED (
+                SELECT max(versions.creation_order) AS creation_order
                 FROM project_{project_name}.versions AS versions
-                {" ".join(sql_joins)}
-                {SQLTool.conditions(sql_conditions)}
-                ORDER BY products.folder_id, versions.creation_order DESC
+                {" ".join(joins.filtering)}
+                {SQLTool.conditions(sql_conditions + ["versions.version >= 0"])}
+                GROUP BY products.folder_id
             )
             """
         )
-        sql_joins.append(
-            """
-            INNER JOIN latest_matching_versions AS lmv
-            ON lmv.id = versions.id
-            """
-        )
-        # Every condition above is already baked into latest_matching_versions,
-        # so the outer query only needs to look rows up by id (primary key).
+
+        # Everything above is now baked into latest_versions_per_folder,
+        # so joining it replaces both the conditions and the joins they
+        # needed. products stays: the sort and output joins hang off it.
+        joins.replace_filtering("products", "lvpf")
         sql_conditions = []
+
+    if any("product" in str(field) for field in fields) or use_folder_query:
+        product_columns, product_joins = get_product_fields_block()
+        sql_columns.extend(product_columns)
+        joins.add(*product_joins)
+
+        # The block reads columns off both, and supplies only the
+        # public.projects join itself.
+        joins.for_output("folders", "folder_ex")
+        folder_columns, folder_joins = get_folder_fields_block(
+            project_name, "products.folder_id", sql_joins=joins.all
+        )
+        sql_columns.extend(folder_columns)
+        joins.add(*folder_joins)
 
     #
     # Pagination
     #
 
-    order_by = ["versions.creation_order"]
-    if sort_by is not None:
-        if sort_by == "status":
+    order_by: OrderBy = []
+    for sort_key, descending in get_sort_keys(sort_by):
+        columns: list[str] = []
+        joins.for_sort(*SORT_JOINS.get(sort_key, ()))
+        if sort_key == "status":
             status_type_case = get_status_sort_case(project, "versions.status")
-            order_by.insert(0, status_type_case)
-        elif sort_by == "path":
-            order_by = ["folder_ex.path", "products.name", "versions.version"]
-        elif sort_by in SORT_OPTIONS:
-            order_by.insert(0, SORT_OPTIONS[sort_by])
-        elif sort_by.startswith("attrib."):
-            attr_name = sort_by[7:]
+            columns.append(status_type_case)
+        elif sort_key == "folderType":
+            columns.append(get_folder_types_sort_case(project))
+        elif sort_key == "taskType":
+            columns.append(get_task_types_sort_case(project))
+        elif sort_key == "path":
+            columns.extend(["folder_ex.path", "products.name", "versions.version"])
+        elif sort_key in SORT_OPTIONS:
+            columns.append(SORT_OPTIONS[sort_key])
+        elif sort_key.startswith("attrib."):
+            attr_name = sort_key[7:]
             attr_case = await get_attrib_sort_case(attr_name, "versions.attrib")
-            order_by.insert(0, attr_case)
+            columns.append(attr_case)
+        elif sort_key.startswith("folderAttrib."):
+            joins.for_sort("folder_ex")
+            attr_name = sort_key.removeprefix("folderAttrib.")
+            attr_case = await get_attrib_sort_case(attr_name, "folder_ex.attrib")
+            columns.append(attr_case)
         else:
-            raise ValueError(f"Invalid sort_by value: {sort_by}")
+            raise ValueError(f"Invalid sort_by value: {sort_key}")
+
+        order_by.extend(sort_columns(columns, descending))
+
+    order_by = with_tiebreakers(order_by, "versions.creation_order")
+
+    sql_from = f"project_{project_name}.versions AS versions"
+    main_joins = joins.all
 
     ordering = ""
     cursor = "''"
@@ -822,6 +1031,36 @@ async def get_versions(
             before,
         )
         sql_conditions.append(paging_conds)
+
+        # Pick the page first, using only the joins needed to filter and
+        # sort, and hydrate those rows below. The main query is a wide one
+        # - every LATERAL in it is correlated, and the field blocks join
+        # in whole folders and products - and without this it all happens
+        # before ORDER BY ... LIMIT, i.e. for every version the filters
+        # match. Postgres can't defer it on its own: a LIMIT makes a
+        # fast-start nested loop look cheap, so it starts feeding rows
+        # through the LATERALs in sort order and hopes to hit the limit
+        # early, which never happens when the surviving rows are rare.
+        sql_cte.append(
+            f"""
+            page AS MATERIALIZED (
+                SELECT versions.id
+                FROM project_{project_name}.versions AS versions
+                {" ".join(joins.selecting)}
+                {SQLTool.conditions(sql_conditions)}
+                {ordering}
+            )
+            """
+        )
+
+        # Rows to return, and nothing else, drive the main query.
+        sql_from = f"""
+            page
+            INNER JOIN project_{project_name}.versions AS versions
+            ON versions.id = page.id
+            """
+        main_joins = joins.hydrating
+        sql_conditions = []
 
     #
     # Query
@@ -856,6 +1095,7 @@ async def get_versions(
             [
                 "products.product_base_type AS product_base_type",
                 "products.product_type AS product_type",
+                "replace(products.folder_id::text, '-', '') AS folder_id",
                 "folders.folder_type AS folder_type",
                 "tasks.task_type AS task_type",
             ]
@@ -873,8 +1113,8 @@ async def get_versions(
         {cte}
         {raw_data_start}
         SELECT {cursor}, {", ".join(sql_columns)}
-        FROM project_{project_name}.versions AS versions
-        {" ".join(sql_joins)}
+        FROM {sql_from}
+        {" ".join(main_joins)}
         {SQLTool.conditions(sql_conditions)}
         {ordering}
         {raw_data_end}
@@ -884,7 +1124,6 @@ async def get_versions(
     # print("Versions query:")
     # print(query)
     # print()
-    #
 
     if stats_select_clause:
         field_stats = await generate_field_stats(query)

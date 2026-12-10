@@ -14,9 +14,10 @@ from ayon_server.exceptions import (
 from ayon_server.helpers.crypto import decrypt_json_urlsafe, encrypt_json_urlsafe
 from ayon_server.helpers.email import EmailTemplate, is_mailing_enabled, send_mail
 from ayon_server.helpers.guest_users import GuestUsers
+from ayon_server.helpers.server_url import get_server_url
 from ayon_server.logging import log_traceback, logger
 from ayon_server.types import OPModel
-from ayon_server.utils import server_url_from_request, slugify
+from ayon_server.utils import slugify
 
 from .models import LoginResponseModel
 
@@ -54,7 +55,7 @@ async def send_invite_email(
         subject=subject,
     )
 
-    enc_data = await encrypt_json_urlsafe(payload.dict(exclude_none=True))
+    enc_data = await encrypt_json_urlsafe(payload.model_dump(exclude_none=True))
     token = enc_data.token
     await enc_data.set_nonce(ttl=3600 * 24)
 
@@ -89,7 +90,7 @@ async def send_extend_email(payload: TokenPayload, base_url: str) -> None:
     if not await is_mailing_enabled():
         raise InvalidSettingsException("Mailing is not enabled.")
 
-    enc_data = await encrypt_json_urlsafe(payload.dict(exclude_none=True))
+    enc_data = await encrypt_json_urlsafe(payload.model_dump(exclude_none=True))
     token = enc_data.token
     await enc_data.set_nonce(ttl=3600 * 24)
 
@@ -107,12 +108,18 @@ async def send_extend_email(payload: TokenPayload, base_url: str) -> None:
         ctx,
         base_url=base_url,
     )
+    text = await template.render_template(
+        "token_renew.jinja",
+        ctx,
+        base_url=base_url,
+        plain=True,
+    )
     subject = payload.subject or "Ayon access link renewal"
     logger.debug(
         f"Sending guest exted email to {payload.email}: "
         f"redirect to {payload.redirect_url}"
     )
-    await send_mail([payload.email], subject, html=body)
+    await send_mail([payload.email], subject, text=text, html=body)
 
 
 async def create_guest_user_session(
@@ -128,6 +135,11 @@ async def create_guest_user_session(
 
     if not user_name:
         user_name = slugify(f"guest.{email}", separator=".")
+
+    # Invalidate any existing sessions for this guest user, so that
+    # requesting (and using) a new invite link ends any previously
+    # created guest sessions, even in a different browser.
+    await Session.logout_user(user_name)
 
     user_data: dict[str, Any] = {"isGuest": True}
     if guest_access:
@@ -182,7 +194,12 @@ async def handle_token_auth_callback(
 
     if not await enc_data.validate_nonce():
         logger.debug(f"Token for guest user {payload.email} expired")
-        await send_extend_email(payload, base_url=server_url_from_request(request))
+        # Never from the request: a replayed link would send a valid token
+        # to whatever site the caller put in the headers
+        if base_url := await get_server_url():
+            await send_extend_email(payload, base_url=base_url)
+        else:
+            logger.error("Unable to send login link: server URL is not set")
         raise UnauthorizedException(
             "Your email link already expired or was used before. "
             "We're sending you a new one."
@@ -207,10 +224,6 @@ async def handle_token_auth_callback(
         # For future use. For now we only support guest users.
         msg = "Token is not for guest use"
         raise BadRequestException(msg)
-
-    if current_user and current_user.session:
-        # user is already logged in. invalidate the original session
-        await Session.delete(current_user.session.token)
 
     return await create_guest_user_session(
         email=payload.email,

@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -7,12 +7,12 @@ from urllib.parse import urlparse
 
 import asyncpg
 import asyncpg.pool
-from asyncpg.exceptions import TooManyConnectionsError
+from asyncpg.exceptions import QueryCanceledError, TooManyConnectionsError
 from asyncpg.pool import PoolConnectionProxy
 
 from ayon_server.config import ayonconfig
 from ayon_server.exceptions import ServiceUnavailableException
-from ayon_server.logging import logger
+from ayon_server.logging import log_traceback, logger
 
 from .postgres_setup import postgres_setup
 
@@ -63,6 +63,27 @@ _current_connection: ContextVar["Connection | None"] = ContextVar(
 
 _current_project: ContextVar[str | None] = ContextVar("_current_project", default=None)
 
+CommitHook = Callable[[], Awaitable[Any]]
+
+# Rows a cursor of `iterate` reads per round trip (asyncpg default: 50)
+ITERATE_PREFETCH = 1000
+
+# Hooks of the current (outermost) transaction, run after it commits
+_commit_hooks: ContextVar[list[CommitHook] | None] = ContextVar(
+    "_commit_hooks", default=None
+)
+
+
+async def _run_commit_hooks(hooks: list[CommitHook]) -> None:
+    # The data is already committed: one failing hook must not skip the others
+    # or turn the request into an error
+    for hook in hooks:
+        try:
+            await hook()
+        except Exception:
+            log_traceback("Post-commit hook failed")
+
+
 #
 # Postgres acccess
 #
@@ -88,6 +109,7 @@ class Postgres:
     NotNullViolationError = asyncpg.exceptions.NotNullViolationError
     UniqueViolationError = asyncpg.exceptions.UniqueViolationError
     UndefinedTableError = asyncpg.exceptions.UndefinedTableError
+    InvalidSchemaNameError = asyncpg.exceptions.InvalidSchemaNameError
     LockNotAvailableError = asyncpg.exceptions.LockNotAvailableError
 
     #
@@ -115,10 +137,16 @@ class Postgres:
             return
         cls.pool = await asyncpg.create_pool(
             ayonconfig.postgres_url,
-            min_size=10,
+            min_size=0,
+            init_size=min(10, ayonconfig.postgres_pool_size),
             max_size=ayonconfig.postgres_pool_size,
             max_inactive_connection_lifetime=20,
             init=postgres_setup,
+            # Resolvers build ad-hoc SQL (conditions inlined into the query
+            # text, not parameterized), so almost every request gets its own
+            # distinct plan - postgres never amortizes JIT compilation across
+            # repeated executions the way a prepared-statement app would.
+            server_settings={"jit": "off"},
         )
 
     @classmethod
@@ -139,6 +167,22 @@ class Postgres:
     #
 
     @classmethod
+    async def _pool_acquire(cls, timeout: float | None = None) -> Connection:
+        """Take a connection from the pool, or fail with 503 when none is free.
+
+        The caller must release it. Sets no context, so `iterate` can use it.
+        """
+        assert cls.pool is not None, "Connection pool is not initialized."
+        if timeout is None:
+            timeout = ayonconfig.postgres_pool_timeout
+        try:
+            return await cls.pool.acquire(timeout=timeout)
+        except TimeoutError:
+            raise ServiceUnavailableException("Database pool timeout")
+        except TooManyConnectionsError:
+            raise ServiceUnavailableException("Database pool is full")
+
+    @classmethod
     @asynccontextmanager
     async def acquire(
         cls,
@@ -153,17 +197,7 @@ class Postgres:
             return
 
         assert cls.pool is not None, "Connection pool is not initialized."
-
-        if timeout is None:
-            timeout = ayonconfig.postgres_pool_timeout
-
-        try:
-            connection_proxy = await cls.pool.acquire(timeout=timeout)
-        except TimeoutError:
-            raise ServiceUnavailableException("Database pool timeout")
-        except TooManyConnectionsError:
-            raise ServiceUnavailableException("Database pool is full")
-
+        connection_proxy = await cls._pool_acquire(timeout)
         token = _current_connection.set(connection_proxy)
 
         try:
@@ -189,12 +223,35 @@ class Postgres:
                 yield connection
             else:
                 token = _current_project.set(None)
+                hooks: list[CommitHook] = []
+                hooks_token = _commit_hooks.set(hooks)
                 try:
                     async with connection.transaction():
                         with logger.contextualize(transaction_id=id(connection)):
                             yield connection
                 finally:
+                    _commit_hooks.reset(hooks_token)
                     _current_project.reset(token)
+                # Only reached when the transaction committed
+                await _run_commit_hooks(hooks)
+
+    @classmethod
+    async def on_commit(cls, hook: CommitHook) -> None:
+        """Run `hook` after the current transaction commits (now if there is none).
+
+        Hooks can be added anywhere inside the transaction (also in nested
+        `transaction()` blocks, which join the outer one). They run in the order
+        they were added, after the outermost transaction commits, and are
+        dropped on rollback.
+        """
+        hooks = _commit_hooks.get()
+        conn = _current_connection.get()
+        if hooks is not None and conn is not None and conn.is_in_transaction():
+            hooks.append(hook)
+        else:
+            # Async only for this: callers outside a transaction (operations
+            # refresh their views after it) need the hook done when it returns
+            await hook()
 
     @classmethod
     async def is_in_transaction(cls) -> bool:
@@ -203,6 +260,24 @@ class Postgres:
         if conn is None:
             return False
         return conn.is_in_transaction()
+
+    @classmethod
+    async def advisory_xact_lock(cls, key: str, *, shared: bool = False) -> None:
+        """Wait for an advisory lock on `key`, held until the transaction ends.
+
+        Keys are hashed strings, so callers share a single key space
+        (use a "<domain>:<id>" prefix to avoid clashes).
+        Shared locks only block, and are blocked by, exclusive ones.
+        """
+        fn = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+        async with cls.acquire() as connection:
+            # outside a transaction the lock would be released immediately
+            assert connection.is_in_transaction(), (
+                "Advisory xact lock requires a transaction"
+            )
+            await connection.execute(
+                f"SELECT {fn}(hashtextextended($1, 0))", key, timeout=60
+            )
 
     @classmethod
     def get_current_project_name(cls) -> str | None:
@@ -226,7 +301,7 @@ class Postgres:
             return await connection.executemany(query, *args, timeout=timeout)
 
     @classmethod
-    async def fetch(cls, query: str, *args: Any, timeout: float = 60):
+    async def fetch(cls, query: str, *args: Any, timeout: float | None = 60):
         """Run a query and return the results as a list of Record."""
         async with cls.acquire() as connection:
             return await connection.fetch(query, *args, timeout=timeout)
@@ -277,9 +352,17 @@ class Postgres:
         cls,
         query: str,
         *args: Any,
+        timeout: float | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[dict[str, Any]]:
-        """Run a query and return a generator yielding rows as dictionaries."""
+        """Run a query and return a generator yielding rows as dictionaries.
+
+        `timeout` is the statement timeout in seconds (0 for no limit,
+        default `postgres_read_timeout`). It is ignored inside a transaction,
+        which keeps its own settings.
+        """
+        if timeout is None:
+            timeout = ayonconfig.postgres_read_timeout
         _ = kwargs  # collect unused kwargs (such as legacy "conn" argument)
         assert cls.pool is not None, "Connection pool is not initialized. "
 
@@ -287,17 +370,29 @@ class Postgres:
         # Never set() a ContextVar in a context that may yield to caller
         # and then try to reset() it as async context may change
 
-        conn = await cls.pool.acquire()
+        conn = _current_connection.get()
+        if conn is not None and conn.is_in_transaction():
+            # Run in the caller's transaction, so it sees its locks and writes.
+            # Only then: a cursor opened outside one would need its own transaction,
+            # left open on the shared connection if the caller stops iterating early.
+            statement = await conn.prepare(query)
+            async for record in statement.cursor(*args, prefetch=ITERATE_PREFETCH):
+                yield dict(record)
+            return
 
+        # Shed load instead of queueing forever when the pool is exhausted
+        conn = await cls._pool_acquire()
         try:
-            if not conn.is_in_transaction():
-                async with conn.transaction():
-                    statement = await conn.prepare(query)
-                    async for record in statement.cursor(*args):
-                        yield dict(record)
-            else:
+            async with conn.transaction():
+                # Nobody waits for a read this long: stop it, so abandoned
+                # queries don't pile up on the database
+                await conn.execute(
+                    f"SET LOCAL statement_timeout = {int(timeout * 1000)}"
+                )
                 statement = await conn.prepare(query)
-                async for record in statement.cursor(*args):
+                async for record in statement.cursor(*args, prefetch=ITERATE_PREFETCH):
                     yield dict(record)
+        except QueryCanceledError:
+            raise ServiceUnavailableException("Database query timed out")
         finally:
             await cls.pool.release(conn)

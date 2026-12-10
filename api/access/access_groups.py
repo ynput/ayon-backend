@@ -67,14 +67,14 @@ async def clean_up_user_access_groups() -> None:
 async def get_access_group_schema(
     project_name: Annotated[
         str | None,
-        Query(alias="project_name", regex=PROJECT_NAME_REGEX),
+        Query(alias="project_name", pattern=PROJECT_NAME_REGEX),
     ] = None,
 ):
     context = {}
     if project_name:
         context["project_name"] = project_name
 
-    schema = copy.deepcopy(Permissions.schema())
+    schema = copy.deepcopy(Permissions.model_json_schema())
     await postprocess_settings_schema(schema, Permissions, context=context)
     return schema
 
@@ -94,6 +94,41 @@ class AccessGroupObject(OPModel):
             example=False,
         ),
     ]
+
+
+@router.get("/accessGroups")
+async def get_studio_access_groups(user: CurrentUser) -> list[AccessGroupObject]:
+    """Get a list of access group for a given project"""
+
+    if not user.is_manager:
+        # if user is not a manager, they must have project.access permission
+        # on at least one project to be able to see the list of access groups
+        project_names = user.data.get("accessGroups", {}).keys()
+        for project_name in project_names:
+            try:
+                user.check_permissions(
+                    "project.access", project_name=project_name, write=False
+                )
+                break
+            except ForbiddenException:
+                continue
+
+        else:
+            raise ForbiddenException("You do not have permission to view access groups")
+
+    query = """
+        SELECT name, FALSE AS is_project_level
+        FROM public.access_groups ORDER BY name
+    """
+    result = []
+    async for row in Postgres.iterate(query):
+        result.append(
+            AccessGroupObject(
+                name=row["name"],
+                is_project_level=row["is_project_level"],
+            )
+        )
+    return result
 
 
 @router.get("/accessGroups/{project_name}")
@@ -191,7 +226,7 @@ async def save_access_group(
             DO UPDATE SET data = $2
             """,
             access_group_name,
-            data.dict(),
+            data.model_dump(),
         )
     except Exception:
         # TODO: which exception is raised?

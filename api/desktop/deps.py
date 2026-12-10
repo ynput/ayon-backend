@@ -5,7 +5,7 @@ import aiofiles
 import anyio
 from fastapi import BackgroundTasks, Path, Query, Request, Response
 
-from ayon_server.api.dependencies import CurrentUser
+from ayon_server.api.dependencies import CurrentUser, NoDelegatedAccess
 from ayon_server.api.files import handle_download, handle_upload
 from ayon_server.api.responses import EmptyResponse
 from ayon_server.events import EventStream
@@ -15,6 +15,7 @@ from ayon_server.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+from ayon_server.helpers.cloud import CloudUtils
 from ayon_server.installer import background_installer
 from ayon_server.installer.models import (
     DependencyPackageManifest,
@@ -87,7 +88,7 @@ async def get_manifest(filename: str) -> DependencyPackage:
     manifest.sources = [
         m
         for m in manifest.sources
-        if not (m.url and m.url.startswith("https://download.ynput.cloud"))
+        if not (m.url and CloudUtils.is_official_download_link(m.url))
     ]
 
     return manifest
@@ -135,7 +136,7 @@ async def list_dependency_packages(user: CurrentUser) -> DependencyPackageList:
     return await coalesce(_list_dependency_packages)
 
 
-@router.post("/dependencyPackages", status_code=201)
+@router.post("/dependencyPackages", status_code=201, dependencies=[NoDelegatedAccess])
 async def create_dependency_package(
     background_tasks: BackgroundTasks,
     payload: DependencyPackage,
@@ -180,7 +181,7 @@ async def create_dependency_package(
         if addons_to_delete:
             for addon in addons_to_delete:
                 del payload.source_addons[addon]
-        await f.write(payload.json(exclude_none=True))
+        await f.write(payload.model_dump_json(exclude_none=True))
 
     if url:
         hash = hashlib.sha256(f"dep_pkg_install_{url}".encode()).hexdigest()
@@ -237,7 +238,9 @@ async def download_dependency_package(
     return await handle_download(filename, root_dir=packages_dir)
 
 
-@router.put("/dependencyPackages/{filename}", status_code=204)
+@router.put(
+    "/dependencyPackages/{filename}", status_code=204, dependencies=[NoDelegatedAccess]
+)
 async def upload_dependency_package(
     request: Request,
     user: CurrentUser,
@@ -255,6 +258,15 @@ async def upload_dependency_package(
 
     await handle_upload(request, manifest.local_file_path)
     await Redis.delete("desktop", "dependency-packages")
+
+    await EventStream.dispatch(
+        "dependency_package.install",
+        description=f"Installed dependency_package: {filename}",
+        summary={"filename": filename},
+        user=user.name,
+        finished=True,
+    )
+
     return EmptyResponse(status_code=204)
 
 
@@ -279,7 +291,9 @@ async def delete_dependency_package(
     return EmptyResponse()
 
 
-@router.patch("/dependencyPackages/{filename}", status_code=204)
+@router.patch(
+    "/dependencyPackages/{filename}", status_code=204, dependencies=[NoDelegatedAccess]
+)
 async def update_dependency_package(
     payload: SourcesPatchModel,
     user: CurrentUser,
@@ -296,7 +310,7 @@ async def update_dependency_package(
 
     manifest.sources = payload.sources
     async with aiofiles.open(manifest.path, "w") as f:
-        await f.write(manifest.json(exclude_none=True))
+        await f.write(manifest.model_dump_json(exclude_none=True))
 
     await Redis.delete("desktop", "dependency-packages")
     return EmptyResponse(status_code=204)

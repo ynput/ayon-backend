@@ -2,13 +2,12 @@ import copy
 from typing import Any
 
 from fastapi import Query
-from pydantic.error_wrappers import ValidationError
+from pydantic import ValidationError
 
 from ayon_server.addons import AddonLibrary
 from ayon_server.api.dependencies import CurrentUser, ProjectName, SiteID
 from ayon_server.api.responses import EmptyResponse
 from ayon_server.bundles.project_bundles import has_project_bundle_addon
-from ayon_server.config import ayonconfig
 from ayon_server.entities import ProjectEntity
 from ayon_server.events import EventStream
 from ayon_server.exceptions import (
@@ -18,6 +17,7 @@ from ayon_server.exceptions import (
 )
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
+from ayon_server.models.field_info import format_validation_errors
 from ayon_server.settings import BaseSettingsModel
 from ayon_server.settings.overrides import extract_overrides, list_overrides
 from ayon_server.settings.postprocess import (
@@ -64,7 +64,7 @@ async def get_addon_project_settings_schema(
         "user_name": user.name,
     }
 
-    schema = copy.deepcopy(model.schema())
+    schema = copy.deepcopy(model.model_json_schema())
     populate_schema_defaults(schema, model)
     await postprocess_settings_schema(schema, model, context=context)
     schema["title"] = addon.friendly_name
@@ -83,7 +83,7 @@ async def get_addon_project_settings(
     site_id: SiteID,
     variant: str = Query("production"),
     as_version: str | None = Query(None, alias="as"),
-) -> BaseSettingsModel:
+) -> dict[str, Any]:
     if (addon := AddonLibrary.addon(addon_name, version)) is None:
         raise NotFoundException(f"Addon {addon_name} {version} not found")
 
@@ -98,7 +98,7 @@ async def get_addon_project_settings(
 
     if not settings:
         raise NotFoundException(f"Settings for {addon_name} {version} not found")
-    return settings
+    return settings.model_dump(by_alias=True)
 
 
 @router.get("/{addon_name}/{version}/overrides/{project_name}")
@@ -223,7 +223,9 @@ async def set_addon_project_settings(
                     explicit_unpins=explicit_unpins,
                 )
             except ValidationError as e:
-                raise BadRequestException("Invalid settings", errors=e.errors()) from e
+                raise BadRequestException(
+                    "Invalid settings", errors=format_validation_errors(e.errors())
+                ) from e
 
         await set_addon_settings(
             addon_name=addon_name,
@@ -517,11 +519,10 @@ async def set_raw_addon_project_overrides(
             return EmptyResponse()
         original_data = res[0]["original_data"]
         updated_data = res[0]["updated_data"]
-        if ayonconfig.audit_trail:
-            payload = {
-                "originalValue": original_data or {},
-                "newValue": updated_data or {},
-            }
+        payload = {
+            "originalValue": original_data or {},
+            "newValue": updated_data or {},
+        }
 
         description = f"{addon_name} {addon_version} {variant} "
         description += "overrides changed using low-level API"

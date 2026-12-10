@@ -2,10 +2,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any
 
 import strawberry
+from strawberry.scalars import JSON
 
 from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.exceptions import ForbiddenException
 from ayon_server.graphql.types import Info
+from ayon_server.lib.postgres import Postgres
 from ayon_server.utils import json_dumps, json_loads, slugify
 
 if TYPE_CHECKING:
@@ -40,6 +42,9 @@ class ActivityFileNode:
     author: str | None = strawberry.field()
     name: str | None = strawberry.field()
     mime: str | None = strawberry.field()
+    media_info: JSON | None = strawberry.field(
+        default=None, description="Media info extracted from the file"
+    )
     created_at: datetime = strawberry.field()
     updated_at: datetime = strawberry.field()
 
@@ -169,7 +174,12 @@ class ActivityNode:
             return None
 
         loader = info.context["version_loader"]
-        record = await loader.load((self.project_name, version_id))
+        try:
+            record = await loader.load((self.project_name, version_id))
+        except Postgres.UndefinedTableError:
+            # The inbox lists activities of all projects and resolves this
+            # after its project lock is released: the project was deleted
+            return None
         if record is None:
             return None
         return await info.context["version_from_record"](
@@ -191,6 +201,7 @@ class ActivityNode:
                     size=str(file.get("size", "0")),
                     author=file.get("author"),
                     mime=file.get("mime"),
+                    media_info=file.get("mediaInfo"),
                     created_at=file["created_at"],
                     updated_at=file["updated_at"],
                 )

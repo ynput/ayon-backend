@@ -1,5 +1,6 @@
 import inspect
 import json
+import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from functools import wraps
 from typing import Any, Literal, TypeVar, cast
@@ -28,6 +29,23 @@ repeat
 until cursor == "0"
 
 return total_size
+"""
+
+# Delete the lock only if it is still held by the caller. It may have expired
+# and been acquired by another instance in the meantime.
+RELEASE_LOCK_SCRIPT = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("DEL", KEYS[1])
+end
+return 0
+"""
+
+# Extend the lock only if it is still held by the caller
+EXTEND_LOCK_SCRIPT = """
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+    return redis.call("EXPIRE", KEYS[1], ARGV[2])
+end
+return 0
 """
 
 T = TypeVar("T", bound=Callable[..., Coroutine[Any, Any, Any]])
@@ -84,6 +102,15 @@ def _make_cache_key(
     return f"{ns}:{key}"
 
 
+# Lua scripts run atomically: no other command can run between the check and SREM
+SREM_IF_MISSING = """
+if redis.call('EXISTS', KEYS[2]) == 0 then
+    return redis.call('SREM', KEYS[1], ARGV[1])
+end
+return 0
+"""
+
+
 class Redis:
     connected: bool = False
     redis_pool: aioredis.Redis
@@ -92,7 +119,15 @@ class Redis:
     @classmethod
     async def connect(cls) -> None:
         """Create a Redis connection pool"""
-        cls.redis_pool = aioredis.from_url(ayonconfig.redis_url)
+        # A blocking pool makes requests wait for a free connection.
+        # The default pool raises "Too many connections" instead, which
+        # fails requests (HTTP 500) during bursts of concurrent requests.
+        pool = aioredis.BlockingConnectionPool.from_url(
+            ayonconfig.redis_url,
+            max_connections=ayonconfig.redis_pool_size,
+            timeout=ayonconfig.redis_pool_timeout,
+        )
+        cls.redis_pool = aioredis.Redis.from_pool(pool)
 
         try:
             t = cls.redis_pool.ping()
@@ -117,6 +152,13 @@ class Redis:
             await cls.connect()
         value = await cls.redis_pool.get(f"{cls.prefix}{namespace}-{key}")
         return value
+
+    @classmethod
+    async def getdel(cls, namespace: str, key: str) -> Any:
+        """Get a value from Redis and delete it atomically."""
+        if not cls.connected:
+            await cls.connect()
+        return await cls.redis_pool.getdel(f"{cls.prefix}{namespace}-{key}")
 
     @classmethod
     async def get_json(cls, namespace: str, key: str) -> Any:
@@ -161,6 +203,44 @@ class Redis:
         await cls.redis_pool.delete(f"{cls.prefix}{namespace}-{key}")
 
     @classmethod
+    async def acquire_lock(cls, namespace: str, key: str, ttl: int) -> str | None:
+        """Acquire a lock shared by all server instances
+
+        Returns a token needed to release the lock, or None if the lock
+        is held by someone else. The lock expires after `ttl` seconds,
+        so a crashed holder cannot keep it forever.
+        """
+        if not cls.connected:
+            await cls.connect()
+        token = uuid.uuid4().hex
+        acquired = await cls.redis_pool.set(
+            f"{cls.prefix}{namespace}-{key}", token, nx=True, ex=ttl
+        )
+        return token if acquired else None
+
+    @classmethod
+    async def release_lock(cls, namespace: str, key: str, token: str) -> None:
+        """Release a lock acquired with `acquire_lock`"""
+        if not cls.connected:
+            await cls.connect()
+        await cls.redis_pool.eval(
+            RELEASE_LOCK_SCRIPT, 1, f"{cls.prefix}{namespace}-{key}", token
+        )
+
+    @classmethod
+    async def extend_lock(cls, namespace: str, key: str, token: str, ttl: int) -> bool:
+        """Extend a lock acquired with `acquire_lock` to expire in `ttl` seconds
+
+        Returns False if the lock is not held by the caller anymore.
+        """
+        if not cls.connected:
+            await cls.connect()
+        extended = await cls.redis_pool.eval(
+            EXTEND_LOCK_SCRIPT, 1, f"{cls.prefix}{namespace}-{key}", token, ttl
+        )
+        return bool(extended)
+
+    @classmethod
     async def incr(cls, namespace: str, key: str, *, ttl: int = 0) -> int:
         """Increment a value in Redis"""
         if not cls.connected:
@@ -188,6 +268,46 @@ class Redis:
         await cls.redis_pool.expire(f"{cls.prefix}{namespace}-{key}", ttl)
 
     @classmethod
+    async def sadd(cls, namespace: str, key: str, *members: str) -> None:
+        """Add members to a set in Redis"""
+        if not cls.connected:
+            await cls.connect()
+        await cls.redis_pool.sadd(f"{cls.prefix}{namespace}-{key}", *members)
+
+    @classmethod
+    async def srem(cls, namespace: str, key: str, *members: str) -> None:
+        """Remove members from a set in Redis"""
+        if not cls.connected:
+            await cls.connect()
+        await cls.redis_pool.srem(f"{cls.prefix}{namespace}-{key}", *members)
+
+    @classmethod
+    async def smembers(cls, namespace: str, key: str) -> list[str]:
+        """Get all members of a set in Redis"""
+        if not cls.connected:
+            await cls.connect()
+        members = await cls.redis_pool.smembers(f"{cls.prefix}{namespace}-{key}")
+        return [m.decode() if isinstance(m, bytes) else str(m) for m in members]
+
+    @classmethod
+    async def srem_if_missing(cls, namespace: str, key: str, member: str) -> None:
+        """Remove `member` from the set `key`, unless the key `member` exists.
+
+        Both keys are in the same namespace. The check and the removal
+        are atomic, so a concurrent writer recreating the `member` key
+        can't have its member removed.
+        """
+        if not cls.connected:
+            await cls.connect()
+        await cls.redis_pool.eval(
+            SREM_IF_MISSING,
+            2,
+            f"{cls.prefix}{namespace}-{key}",
+            f"{cls.prefix}{namespace}-{member}",
+            member,
+        )
+
+    @classmethod
     async def pubsub(cls) -> PubSub:
         """Create a Redis pubsub connection"""
         if not cls.connected:
@@ -207,7 +327,14 @@ class Redis:
     async def keys(cls, namespace: str) -> list[str]:
         if not cls.connected:
             await cls.connect()
-        keys = await cls.redis_pool.keys(f"{cls.prefix}{namespace}-*")
+        # SCAN instead of KEYS: KEYS blocks Redis while walking the whole keyspace.
+        # SCAN may return a key more than once, hence the set.
+        keys = {
+            key
+            async for key in cls.redis_pool.scan_iter(
+                match=f"{cls.prefix}{namespace}-*", count=1000
+            )
+        }
         result = []
         for key in keys:
             if isinstance(key, bytes):
@@ -219,11 +346,15 @@ class Redis:
 
     @classmethod
     async def delete_ns(cls, namespace: str):
-        if not cls.connected:
-            await cls.connect()
-        keys = await cls.redis_pool.keys(f"{cls.prefix}{namespace}-*")
-        for key in keys:
-            await cls.redis_pool.delete(key)
+        """Delete all keys of the namespace and bump its generation.
+
+        Readers put `generation-<namespace>` in their cache keys, so a build
+        which started before the deletion stores its (stale) result under
+        a key nobody reads anymore. Bumped first, the key is outside the namespace.
+        """
+        await cls.incr("generation", namespace)
+        for key in await cls.keys(namespace):
+            await cls.delete(namespace, key)
 
     @classmethod
     async def iterate(cls, namespace: str):
@@ -233,9 +364,14 @@ class Redis:
         if not cls.connected:
             await cls.connect()
 
+        seen: set[bytes] = set()
         async for key in cls.redis_pool.scan_iter(
             match=f"{cls.prefix}{namespace}-*", count=1000
         ):
+            # SCAN may return a key more than once
+            if key in seen:
+                continue
+            seen.add(key)
             key_without_ns = key.decode("ascii").removeprefix(
                 f"{cls.prefix}{namespace}-"
             )
@@ -326,7 +462,7 @@ class Redis:
                             )
                         else:
                             val = (
-                                result.dict()
+                                result.model_dump()
                                 if isinstance(result, BaseModel)
                                 else result
                             )

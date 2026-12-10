@@ -1,14 +1,23 @@
 import collections
 import functools
 import inspect
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeGuard
+
+from pydantic import BaseModel, ValidationError
+from pydantic.fields import FieldInfo
 
 from ayon_server.enum.enum_item import EnumItem
 from ayon_server.exceptions import AyonException
-from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
+from ayon_server.models.field_info import (
+    get_field_extra,
+    get_inner_type,
+    iter_annotation_types,
+)
 from ayon_server.settings.common import BaseSettingsModel
-from ayon_server.types import SimpleValue, camelize
+from ayon_server.types import camelize
+from ayon_server.utils import maybe_run_async
 
 
 def populate_schema_defaults(
@@ -29,23 +38,21 @@ def populate_schema_defaults(
 
     def serialize(value: Any) -> Any:
         if isinstance(value, BaseSettingsModel):
-            return value.dict()
+            return value.model_dump()
         if isinstance(value, list):
             return [serialize(item) for item in value]
         if isinstance(value, dict):
             return {key: serialize(item) for key, item in value.items()}
         return value
 
-    def is_settings_model(value: Any) -> bool:
+    def is_settings_model(value: Any) -> TypeGuard[type[BaseSettingsModel]]:
         try:
             return inspect.isclass(value) and issubclass(value, BaseSettingsModel)
         except TypeError:
             return False
 
-    def get_child_model(field: Any) -> type[BaseSettingsModel] | None:
-        candidates = [field.type_]
-        candidates.extend(sub_field.type_ for sub_field in field.sub_fields or [])
-        for candidate in candidates:
+    def get_child_model(field: FieldInfo) -> type[BaseSettingsModel] | None:
+        for candidate in iter_annotation_types(field.annotation):
             if is_settings_model(candidate):
                 return candidate
         return None
@@ -60,21 +67,23 @@ def populate_schema_defaults(
 
         defaults = {}
         next_stack = {*stack, current_model}
-        for field_name, field in current_model.__fields__.items():
+        for field_name, field in current_model.model_fields.items():
             default = get_field_default(field, next_stack)
             if default is not missing:
                 defaults[field_name] = default
         return defaults or missing
 
     def get_field_default(
-        field: Any,
+        field: FieldInfo,
         stack: set[type[BaseSettingsModel]] | None = None,
     ) -> Any:
         if field.default_factory is not None:
             if is_settings_model(field.default_factory):
                 return build_model_defaults(field.default_factory, stack)
-            return serialize(field.default_factory())
-        if not field.required:
+            return serialize(
+                field.get_default(call_default_factory=True, validated_data={})
+            )
+        if not field.is_required():
             return serialize(field.default)
         return missing
 
@@ -89,7 +98,7 @@ def populate_schema_defaults(
         if resolved is not node:
             node = resolved
 
-        for name, field in current_model.__fields__.items():
+        for name, field in current_model.model_fields.items():
             child_schema = node.get("properties", {}).get(name)
             if child_schema is None:
                 continue
@@ -109,25 +118,76 @@ def populate_schema_defaults(
     populate(schema, model)
 
 
-async def get_attrib_enum(
-    name: str,
-) -> tuple[list[SimpleValue], dict[SimpleValue, str]]:
-    enum_values = []
-    enum_labels = {}
+def parse_enum_items(enum: Any) -> list[EnumItem]:
+    """Normalize enum items from settings to EnumItem.
 
-    res = await Postgres.fetch("SELECT data FROM public.attributes WHERE name=$1", name)
-    if res:
-        for item in res[0]["data"].get("enum", []):
-            enum_values.append(item["value"])
-            enum_labels[item["value"]] = item["label"]
+    Items can be EnumItem, dicts with value and label, or strings.
+    """
+    result: list[EnumItem] = []
+    if not isinstance(enum, list):
+        return result
+    for item in enum:
+        if isinstance(item, EnumItem):
+            result.append(item)
+        elif isinstance(item, str):
+            result.append(EnumItem(value=item, label=item))
+        elif isinstance(item, dict):
+            value = item.get("value")
+            label = item.get("label")
+            if value is None or label is None:
+                logger.warning(f"Invalid enumerator item: {item}")
+                continue
+            try:
+                result.append(EnumItem(**item))
+                continue
+            except ValidationError as e:
+                logger.warning(f"Invalid enumerator item {item}: {e}")
+            # Keep the item usable when only its extra fields are invalid
+            try:
+                result.append(EnumItem(value=value, label=label))
+            except ValidationError:
+                pass
+    return result
 
-    return enum_values, enum_labels
+
+def apply_enum_items(prop: dict[str, Any], enum_items: list[EnumItem]) -> None:
+    """Set enum values and items on a schema property."""
+    values = [item.value for item in enum_items]
+    if "items" in prop:
+        # props.items.enum is for multiselect
+        prop["items"] = {"type": "string", "enum": values}
+        prop.pop("enum", None)
+        prop["uniqueItems"] = True
+    else:
+        # while props.enum is for single-select
+        prop["enum"] = values
+
+    # enum item data is our own, shared by items.enum and enum,
+    # so we put it to the schema top level
+    if enum_items:
+        prop["enumItems"] = [
+            item.model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_none=True,
+                exclude_defaults=True,
+                # settings widgets do not search by it
+                exclude={"fulltext"},
+            )
+            for item in enum_items
+        ]
+
+    # Kept for clients that don't read enumItems yet. A label equal to
+    # the value is the default, so plain string enums send none.
+    labels = {item.value: item.label for item in enum_items if item.label != item.value}
+    if labels:
+        prop["enumLabels"] = labels
 
 
-async def process_enum(
-    enum_resolver,
+async def process_functional_enum(
+    enum_resolver: Callable[..., Any],
     context: dict[str, Any] | None = None,
-) -> tuple[list[SimpleValue], dict[SimpleValue, str]]:
+) -> list[EnumItem]:
     if context is None:
         context = {}
 
@@ -148,33 +208,13 @@ async def process_enum(
         else:
             ctx_data[key] = None
 
-    if inspect.iscoroutinefunction(enum_resolver):
-        enum = await enum_resolver(**ctx_data)
-    else:
-        enum = enum_resolver(**ctx_data)
-
-    enum_values: list[SimpleValue] = []
-    enum_labels: dict[SimpleValue, str] = {}
-    if not isinstance(enum, list):
-        return enum_values, enum_labels
-    for item in enum:
-        if isinstance(item, str):
-            enum_values.append(item)
-        elif isinstance(item, EnumItem):
-            enum_values.append(item.value)
-            enum_labels[item.value] = item.label
-        elif isinstance(item, dict):
-            if "value" not in item or "label" not in item:
-                logger.warning(f"Invalid enumerator item: {item}")
-                continue
-            enum_values.append(item["value"])
-            enum_labels[item["value"]] = item["label"]
-    return enum_values, enum_labels
+    enum = await maybe_run_async(enum_resolver, **ctx_data)
+    return parse_enum_items(enum)
 
 
 async def postprocess_settings_schema(  # noqa
     schema: dict[str, Any],
-    model: type["BaseSettingsModel"],
+    model: type[BaseModel],
     is_top_level: bool = True,
     context: dict[str, Any] | None = None,
 ) -> None:
@@ -195,7 +235,8 @@ async def postprocess_settings_schema(  # noqa
     if context is None:
         context = {}
 
-    is_group = model.__private_attributes__["_isGroup"].default
+    # Plain models (e.g. the project attributes) are not groups
+    is_group = getattr(model.__private_attributes__.get("_isGroup"), "default", False)
     schema["isgroup"] = is_group
     if "title" in schema:
         del schema["title"]
@@ -210,56 +251,36 @@ async def postprocess_settings_schema(  # noqa
             if key in ("enum_resolver", "required_items"):
                 del prop[key]
 
-        if field := model.__fields__.get(name):
-            enum_values: list[SimpleValue] = []
-            enum_labels: dict[SimpleValue, str] = {}
+        if field := model.model_fields.get(name):
+            field_extra = get_field_extra(field)
+            enum_items: list[EnumItem] = []
             is_enum = False
-            if enum := field.field_info.extra.get("enum"):
+            if enum := field_extra.get("enum"):
+                is_enum = True
+                enum_items = parse_enum_items(enum)
+
+            elif enum_resolver := field_extra.get("enum_resolver"):
                 is_enum = True
 
-                if field.field_info.extra.get("_attrib_enum"):
-                    enum_values, enum_labels = await get_attrib_enum(name)
-                else:
-                    for item in enum:
-                        if isinstance(item, EnumItem):
-                            enum_values.append(item.value)
-                            enum_labels[item.value] = item.label
-                        elif isinstance(item, str):
-                            enum_values.append(item)
-                        elif isinstance(item, dict):
-                            if "value" not in item or "label" not in item:
-                                logger.warning(f"Invalid enumerator item: {item}")
-                                continue
-                            enum_values.append(item["value"])
-                            enum_labels[item["value"]] = item["label"]
-
-            elif enum_resolver := field.field_info.extra.get("enum_resolver"):
-                is_enum = True
-                try:
-                    enum_values, enum_labels = await process_enum(
-                        enum_resolver, context
+                if isinstance(enum_resolver, str):
+                    prop["x-enum-resolver"] = enum_resolver
+                    prop["x-enum-resolver-settings"] = field_extra.get(
+                        "enum_resolver_settings"
                     )
-                except AyonException as e:
-                    prop["placeholder"] = e.detail
-                    prop["disabled"] = True
+
+                else:
+                    try:
+                        enum_items = await process_functional_enum(
+                            enum_resolver, context
+                        )
+                    except AyonException as e:
+                        prop["placeholder"] = e.detail
+                        prop["disabled"] = True
 
             if is_enum:
-                if "items" in prop:
-                    # props.items.enum is for multiselect
-                    prop["items"] = {"type": "string"}
-                    prop["items"]["enum"] = enum_values
-                    prop.pop("enum", None)
-                    prop["uniqueItems"] = True
-                else:
-                    # while props.enum is for single-select
-                    prop["enum"] = enum_values
+                apply_enum_items(prop, enum_items)
 
-                # enum labels are our own, shared by items.enum and enum,
-                # so we put it to the schema top level
-                if enum_labels:
-                    prop["enumLabels"] = enum_labels
-
-            scope = field.field_info.extra.get("scope")
+            scope = field_extra.get("scope")
             if scope is None or (not isinstance(scope, list)):
                 prop["scope"] = ["project", "studio"]
             else:
@@ -275,14 +296,15 @@ async def postprocess_settings_schema(  # noqa
                 "required_items",
                 "conditional_enum",
             ):
-                if extra_field := field.field_info.extra.get(extra_field_name):
+                if extra_field := field_extra.get(extra_field_name):
                     if camelize(extra_field_name) not in prop:
                         prop[camelize(extra_field_name)] = extra_field
 
             # Support for VERY CUSTOM widgets, which would be otherwise
             # redered as arrays or objects.
-            if inspect.isclass(field.type_):
-                match field.type_.__name__:
+            field_type = get_inner_type(field.annotation)
+            if inspect.isclass(field_type):
+                match field_type.__name__:
                     case "ColorRGB_hex":
                         prop["type"] = "string"
                         prop["widget"] = "color"
@@ -318,7 +340,7 @@ async def postprocess_settings_schema(  # noqa
         return
 
     submodels: dict[str, type[BaseSettingsModel]] = {}
-    submodels_deque: collections.deque[type[BaseSettingsModel]] = collections.deque()
+    submodels_deque: collections.deque[Any] = collections.deque()
     submodels_deque.append(model)
     while submodels_deque:
         parent = submodels_deque.popleft()
@@ -339,10 +361,8 @@ async def postprocess_settings_schema(  # noqa
 
         submodels[parent.__name__] = parent
 
-        for _field_name, field in parent.__fields__.items():
-            submodels_deque.append(field.type_)
-            for sub_field in field.sub_fields or []:
-                submodels_deque.append(sub_field.type_)
+        for field in parent.model_fields.values():
+            submodels_deque.extend(iter_annotation_types(field.annotation))
 
     for definition_name, definition in schema.get("definitions", {}).items():
         if definition_name not in submodels:

@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import os
 
@@ -9,7 +10,7 @@ except ModuleNotFoundError:
     toml = None  # type: ignore
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse
@@ -85,8 +86,8 @@ class BaseServerAddon:
     settings_model: type[BaseSettingsModel] | None = None
     site_settings_model: type[BaseSettingsModel] | None = None
     app_host_name: str | None = None
-    frontend_scopes: FrontendScopes = {}
-    frontend_modules: FrontendModules = {}
+    frontend_scopes: ClassVar[FrontendScopes] = {}
+    frontend_modules: ClassVar[FrontendModules] = {}
 
     compatibility: AddonCompatibilityModel | None = None
 
@@ -309,7 +310,8 @@ class BaseServerAddon:
         if toml is None:
             return {"error": "Toml is not installed (but pyproject exists)"}
         try:
-            return toml.load(open(pyproject_path))
+            # pure-python parser: keep it off the event loop
+            return await asyncio.to_thread(toml.load, pyproject_path)
         except Exception:
             raise AyonException("Unable to parse pyproject.toml") from None
 
@@ -587,6 +589,10 @@ class BaseServerAddon:
         if settings_cache and settings_cache.site is not None:
             data = settings_cache.site or {}
 
+        elif settings_cache and settings_cache.site_loaded:
+            # Preloaded, and no site settings found
+            return None
+
         else:
             query = """
                 SELECT data FROM public.site_settings
@@ -602,7 +608,7 @@ class BaseServerAddon:
                 return None
             data = row["data"]
 
-        return site_settings_model(**data).dict()
+        return site_settings_model(**data).model_dump(exclude_none=True)
 
     async def on_settings_changed(
         self,
@@ -630,7 +636,13 @@ class BaseServerAddon:
         Override this method to return the default settings for the addon.
         By default it returns defaults from the addon's settings model, but
         if you need to use a complex model or force required fields, you should
-        do something like: `return self.get_settings_model(**YOUR_ADDON_DEFAULTS)`.
+        do something like:
+
+        ```python
+                async def get_default_settings(self):
+                    settings_model_cls = self.get_settings_model()
+                    return settings_model_cls(**YOUR_ADDON_DEFAULTS)
+        ```
         """
 
         if (model := self.get_settings_model()) is None:
@@ -682,7 +694,8 @@ class BaseServerAddon:
         return migrate_settings_overrides(
             overrides,
             new_model_class=model_class,
-            defaults=defaults.dict(),
+            defaults=defaults.model_dump(),
+            log_context=f"{self.name} {source_version} -> {self.version}",
         )
 
     async def get_app_host_names(self) -> list[str]:

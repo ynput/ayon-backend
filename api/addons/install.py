@@ -1,10 +1,12 @@
+import asyncio
+import os
 from datetime import datetime
 from typing import Literal
 
 import shortuuid
 from fastapi import BackgroundTasks, Query, Request
 
-from ayon_server.api.dependencies import CurrentUser
+from ayon_server.api.dependencies import CurrentUser, NoDelegatedAccess
 from ayon_server.api.files import handle_upload
 from ayon_server.constraints import Constraints
 from ayon_server.events import EventStream
@@ -27,7 +29,7 @@ class InstallAddonResponseModel(OPModel):
     event_id: str = Field(..., title="Event ID")
 
 
-@router.post("/install")
+@router.post("/install", dependencies=[NoDelegatedAccess])
 async def upload_addon_zip_file(
     background_tasks: BackgroundTasks,
     user: CurrentUser,
@@ -55,12 +57,18 @@ async def upload_addon_zip_file(
         if not allow_custom_addons:
             raise ForbiddenException("Custom addons uploads are not allowed")
 
-    temp_path = f"/tmp/{shortuuid.uuid()}.zip"
+    # Archive format (zip or tar) is detected from the content, not the extension
+    temp_path = f"/tmp/{shortuuid.uuid()}.addon"
     await handle_upload(request, temp_path)
 
     # Get addon name and version from the zip file
 
-    zip_info = get_addon_zip_info(temp_path)
+    # in a thread: listing a compressed tar reads the whole archive
+    try:
+        zip_info = await asyncio.to_thread(get_addon_zip_info, temp_path)
+    except Exception:
+        os.remove(temp_path)
+        raise
     zip_info.zip_path = temp_path
 
     # We don't create the event before we know that the zip file is valid
@@ -72,7 +80,7 @@ async def upload_addon_zip_file(
         "addon.install",
         hash=event_hash,
         description=f"Installing addon {zip_info.name} {zip_info.version}",
-        summary=zip_info.dict(exclude_none=True),
+        summary=zip_info.model_dump(exclude_none=True),
         user=user.name,
         finished=False,
         reuse=True,
@@ -120,14 +128,9 @@ async def get_installed_addons_list(
         LIMIT 100
     """
 
-    last_change: datetime | None = None
     items = []
     async for row in Postgres.iterate(query):
         summary = row["summary"] or {}
-        if last_change is None:
-            last_change = row["updated_at"]
-        else:
-            last_change = max(last_change, row["updated_at"])
         items.append(
             AddonInstallListItemModel(
                 id=row["id"],
@@ -142,22 +145,9 @@ async def get_installed_addons_list(
             )
         )
 
-    # Check if a restart is required
-    if last_change is None:
-        restart_required = False
-    else:
-        res = await Postgres.fetch(
-            """
-                SELECT id FROM events
-                WHERE topic = 'server.started'
-                AND created_at > $1
-                ORDER BY created_at DESC
-                LIMIT 1
-            """,
-            last_change,
-        )
-
-        restart_required = not bool(res)
+    # Set by installs that cannot be loaded live (see BackgroundInstaller)
+    query = "SELECT 1 FROM events WHERE topic = 'server.restart_required'"
+    restart_required = bool(await Postgres.fetch(query))
 
     return AddonInstallListResponseModel(
         items=items,

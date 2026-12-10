@@ -42,6 +42,27 @@ AllowGuests = Depends(lambda: None)
 AllowProjectSkeleton = Depends(lambda: None)
 
 
+async def dep_no_delegated_access(request: Request) -> None:
+    """Refuse an application acting as a user (a delegated session).
+
+    An application may do what its user may, except get itself another way
+    in: its access has to end when its time is up or the user disconnects
+    it. This goes on the endpoints that hand out or change credentials and
+    accounts, whether or not they ask for the current user.
+    """
+    user = getattr(request.state, "user", None)
+    if user is not None and user.session and user.session.delegated:
+        if user.session.delegated.impersonator:
+            raise ForbiddenException(
+                "Accounts and credentials cannot be changed "
+                "while acting as another user"
+            )
+        raise ForbiddenException("Applications cannot manage accounts or credentials")
+
+
+NoDelegatedAccess = Depends(dep_no_delegated_access)
+
+
 def dep_current_addon(request: Request) -> BaseServerAddon:
     path = request.url.path
     parts = path.split("/")
@@ -185,7 +206,7 @@ async def dep_attribute_name(
         str,
         Path(
             title="Attribute name",
-            regex=ATTRIBUTE_NAME_REGEX,
+            pattern=ATTRIBUTE_NAME_REGEX,
         ),
     ],
 ) -> str:
@@ -200,7 +221,7 @@ async def dep_new_project_name(
         str,
         Path(
             title="Project name",
-            regex=PROJECT_NAME_REGEX,
+            pattern=PROJECT_NAME_REGEX,
         ),
     ],
 ) -> str:
@@ -223,7 +244,7 @@ async def dep_project_name(
         str,
         Path(
             title="Project name",
-            regex=PROJECT_NAME_REGEX,
+            pattern=PROJECT_NAME_REGEX,
         ),
     ],
 ) -> str:
@@ -277,7 +298,7 @@ ProjectNameOrUnderscore = Annotated[str, Depends(dep_project_name_or_underscore)
 
 
 async def dep_user_name(
-    user_name: Annotated[str, Path(title="User name", regex=USER_NAME_REGEX)],
+    user_name: Annotated[str, Path(title="User name", pattern=USER_NAME_REGEX)],
 ) -> str:
     """Validate and return a user name specified in an endpoint path."""
     return user_name
@@ -291,7 +312,7 @@ async def dep_access_group_name(
         str,
         Path(
             title="Access group name",
-            regex=NAME_REGEX,
+            pattern=NAME_REGEX,
         ),
     ],
 ) -> str:
@@ -307,7 +328,7 @@ async def dep_secret_name(
         str,
         Path(
             title="Secret name",
-            regex=NAME_REGEX,
+            pattern=NAME_REGEX,
         ),
     ],
 ) -> str:
@@ -620,7 +641,7 @@ async def dep_sender(
         str | None,
         Header(
             title="Sender",
-            regex=NAME_REGEX,
+            pattern=NAME_REGEX,
         ),
     ] = None,
 ) -> str | None:
@@ -635,7 +656,7 @@ async def dep_sender_type(
         str,
         Header(
             title="Sender type",
-            regex=NAME_REGEX,
+            pattern=NAME_REGEX,
         ),
     ] = "api",
 ) -> str:

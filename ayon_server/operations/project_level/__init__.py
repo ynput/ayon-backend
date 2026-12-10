@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from asyncpg.exceptions import DeadlockDetectedError, IntegrityConstraintViolationError
-from pydantic.error_wrappers import ValidationError
+from pydantic import ValidationError
 
 from ayon_server.entities import UserEntity
 from ayon_server.events import EventStream
@@ -27,7 +27,7 @@ from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.postgres_exceptions import parse_postgres_exception
 from ayon_server.logging import log_traceback, logger
 from ayon_server.types import OPModel, ProjectLevelEntityType
-from ayon_server.utils import create_uuid
+from ayon_server.utils import create_background_task, create_uuid
 
 from ..common import OperationType, RollbackException
 from .entity_create import create_project_level_entity
@@ -287,6 +287,36 @@ async def _process_operations(
     return events, OperationsResponseModel(operations=result, success=success)
 
 
+def _folder_refresh_kwargs(
+    operations: list[OperationModel],
+    response: OperationsResponseModel,
+) -> dict[str, Any]:
+    """Return what FolderEntity.refresh_views needs to refresh.
+
+    Exported attributes depend on the name, parent, own attributes and
+    the active flag of a folder. Deleted folders lose them by the cascade.
+    """
+    data = {op.id: op.data or {} for op in operations}
+    folder_ids: list[str] = []
+    refresh_hierarchy = False
+    for res in response.operations:
+        if res.entity_type != "folder" or not res.success or not res.entity_id:
+            continue
+        if res.type == "delete":
+            refresh_hierarchy = True
+        elif res.type == "create":
+            # the hierarchy is refreshed when a folder is created
+            folder_ids.append(res.entity_id)
+        else:
+            changed = data.get(res.id, {}).keys()
+            if changed & {"name", "parent_id", "parentId"}:
+                refresh_hierarchy = True
+                folder_ids.append(res.entity_id)
+            elif changed & {"attrib", "active"}:
+                folder_ids.append(res.entity_id)
+    return {"refresh_hierarchy": refresh_hierarchy, "folder_ids": folder_ids}
+
+
 class ProjectLevelOperations:
     def __init__(
         self,
@@ -380,7 +410,7 @@ class ProjectLevelOperations:
         entity_id: str,
         *,
         as_user: str | UserEntity | None = None,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         """Update a project level entity."""
         self.add(
@@ -478,11 +508,12 @@ class ProjectLevelOperations:
                             raise_on_error=raise_on_error,
                             progress_handler=progress_handler,
                         )
-                    if not response.success:
-                        events = []
-                        # Raise rollback exception to roll back the transaction
-                        # but silence it so the response is returned
-                        raise RollbackException()
+                        if not response.success:
+                            events = []
+                            # Raise rollback exception to roll back the
+                            # transaction (it must be raised inside it),
+                            # but silence it so the response is returned
+                            raise RollbackException()
 
                 except RollbackException:
                     logger.debug("[OPS] Operations rolled back")
@@ -505,7 +536,10 @@ class ProjectLevelOperations:
                 entity_class = get_entity_class(entity_type)
                 try:
                     logger.trace(f"[OPS] Refreshing views for {entity_type}")
-                    await entity_class.refresh_views(self.project_name)
+                    kwargs: dict[str, Any] = {}
+                    if entity_type == "folder":
+                        kwargs = _folder_refresh_kwargs(self.operations, response)
+                    await entity_class.refresh_views(self.project_name, **kwargs)
                 except DeadlockDetectedError:
                     logger.debug("[OPS] View refresh deadlock. Skipping refresh.")
 
@@ -523,7 +557,7 @@ class ProjectLevelOperations:
                 # Otherwise, we create a task to process the events
                 # in the background and return the response immediately.
                 logger.trace("[OPS] Dispatching events in the background")
-                task = asyncio.create_task(
+                task = create_background_task(
                     _process_events(
                         events,
                         sender=self.sender,

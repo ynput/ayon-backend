@@ -10,11 +10,13 @@ from ayon_server.graphql.connections import KanbanConnection
 from ayon_server.graphql.edges import KanbanEdge
 from ayon_server.graphql.nodes.kanban import KanbanNode
 from ayon_server.graphql.resolvers.common import (
+    DEFAULT_PAGE_SIZE,
     ARGBefore,
     ARGLast,
     resolve,
 )
 from ayon_server.graphql.types import Info
+from ayon_server.helpers.project_list import reads_all_projects
 from ayon_server.helpers.users import get_manager_names
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
@@ -110,6 +112,7 @@ async def get_accessible_users(
     return result
 
 
+@reads_all_projects
 async def get_kanban(
     root,
     info: Info,
@@ -203,6 +206,12 @@ async def get_kanban(
 
     umap = await get_accessible_users(user, project_names=project_names)
 
+    # Every project is limited on its own as well: the top rows overall are
+    # among the top rows of each project, and has_reviewables is then
+    # only evaluated for those instead of for every task.
+    limit = last or DEFAULT_PAGE_SIZE
+    ordering = f"ORDER BY due_date DESC NULLS LAST, updated_at DESC LIMIT {limit}"
+
     union_queries = []
     for pdata in project_data:
         project_name = pdata["name"]
@@ -275,11 +284,17 @@ async def get_kanban(
                     AND v.task_id = t.id
                 ) AS has_reviewables
                 FROM {project_schema}.tasks t
-                JOIN {project_schema}.folders f ON f.id = t.folder_id
-                JOIN {project_schema}.exported_attributes h ON h.folder_id = f.id
+                JOIN {project_schema}.folders f
+                    ON f.id = t.folder_id
+                JOIN {project_schema}.exported_attributes h
+                    ON h.folder_id = f.id
+                    {
+            "AND h.active IS TRUE AND t.active IS TRUE" if not task_ids else ""
+        }
                 {SQLTool.conditions(sq_conds)}
+                {ordering}
         """
-        union_queries.append(uq)
+        union_queries.append(f"({uq})")
 
     if not union_queries:
         # This should not normally happen, but if it does,
@@ -296,9 +311,7 @@ async def get_kanban(
         SELECT
             {cursor} as cursor,
         * FROM ({unions}) dummy
-        ORDER BY
-            due_date DESC NULLS LAST,
-            updated_at DESC
+        {ordering}
     """
 
     #

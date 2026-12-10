@@ -3,21 +3,17 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import strawberry
 
-from ayon_server.entities import UserEntity
+from ayon_server.graphql.nodes.common import (
+    AttribFields,
+)
 from ayon_server.graphql.resolvers.tasks import get_tasks
 from ayon_server.graphql.types import Info
-from ayon_server.graphql.utils import parse_attrib_data, process_attrib_data
 from ayon_server.utils import json_dumps
 
 if TYPE_CHECKING:
     from ayon_server.graphql.connections import TasksConnection
 else:
     TasksConnection = Annotated["TasksConnection", strawberry.lazy("..connections")]
-
-
-@UserEntity.strawberry_attrib()
-class UserAttribType:
-    pass
 
 
 class FakeRoot:
@@ -28,7 +24,8 @@ class FakeRoot:
 
 
 @strawberry.type
-class UserNode:
+class UserNode(AttribFields):
+    entity_type: strawberry.Private[str] = "user"
     name: str
     active: bool
     created_at: datetime
@@ -48,28 +45,6 @@ class UserNode:
     user_pool: str | None = None
     apiKeyPreview: str | None = None
     deleted: bool = False
-
-    _attrib: strawberry.Private[dict[str, Any]]
-    _user: strawberry.Private[UserEntity]  # The user making the request
-
-    @strawberry.field
-    def attrib(self) -> UserAttribType:
-        return parse_attrib_data(
-            "user",
-            UserAttribType,
-            self._attrib,
-            user=self._user,
-        )
-
-    @strawberry.field
-    def all_attrib(self) -> str:
-        return json_dumps(
-            process_attrib_data(
-                "user",
-                self._attrib,
-                user=self._user,
-            )
-        )
 
     @strawberry.field
     async def tasks(self, info: Info, project_name: str) -> TasksConnection:
@@ -106,6 +81,9 @@ async def user_from_record(
     if not current_user.is_manager:
         attrib = {k: v for k, v in attrib.items() if k in ("fullName")}
 
+    # Only managers and the user themselves see login details
+    can_see_secrets = current_user.is_manager or name == current_user.name
+
     user_project_list = context.get("user_project_list", [])
     if user_project_list:
         for ag in list(access_groups.keys()):
@@ -127,10 +105,10 @@ async def user_from_record(
         invite_sent_at=invite_sent_at,
         invite_accepted_at=invite_accepted_at,
         user_pool=user_pool,
-        has_password=bool(data.get("password")),
+        has_password=can_see_secrets and bool(data.get("password")),
         default_access_groups=data.get("defaultAccessGroups", []),
         disable_password_login=disable_password_login,
-        apiKeyPreview=data.get("apiKeyPreview"),
+        apiKeyPreview=data.get("apiKeyPreview") if can_see_secrets else None,
         deleted=record.get("deleted", False),
         _attrib=attrib,
         _user=current_user,

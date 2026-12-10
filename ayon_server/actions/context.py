@@ -1,14 +1,14 @@
 import base64
 from typing import Annotated, Any, Literal
 
-from pydantic import validator
+from pydantic import ValidationInfo, field_validator
 
 from ayon_server.entities import ProjectEntity
 from ayon_server.entities.core import ProjectLevelEntity
 from ayon_server.exceptions import NotFoundException
 from ayon_server.helpers.get_entity_class import get_entity_class
 from ayon_server.lib.redis import Redis
-from ayon_server.types import Field, OPModel
+from ayon_server.types import ClientType, Field, OPModel
 from ayon_server.utils.hashing import create_uuid
 
 ActionEntityType = Literal[
@@ -135,6 +135,21 @@ class ActionContext(OPModel):
         ),
     ] = None
 
+    client_type: Annotated[
+        ClientType | None,
+        Field(
+            title="Client Type",
+            description=(
+                "The type of the client that lists or runs the actions: "
+                "'web' for the AYON web frontend, 'desktop' for desktop "
+                "tools such as the launcher. It is a hint set by the client, "
+                "not verified by the server. None when the client "
+                "does not send it."
+            ),
+            example="web",
+        ),
+    ] = None
+
     form_data: Annotated[
         dict[str, Any] | None,
         Field(
@@ -173,20 +188,22 @@ class ActionContext(OPModel):
     # Sanity checks
     #
 
-    @validator("entity_type", "entity_subtypes", "entity_ids")
-    def global_actions_only(cls, v, values):
+    @field_validator("entity_type", "entity_subtypes", "entity_ids")
+    @classmethod
+    def global_actions_only(cls, v, info: ValidationInfo):
         """
         If project_name is not provided, ignore the rest of the fields.
         """
-        if values.get("project_name") is None:
+        if info.data.get("project_name") is None:
             return None
         return v
 
-    @validator("entity_ids")
-    def validate_entity_ids(cls, v, values):
-        if values.get("project_name") is None:
+    @field_validator("entity_ids")
+    @classmethod
+    def validate_entity_ids(cls, v, info: ValidationInfo):
+        if info.data.get("project_name") is None:
             return None
-        if values.get("entity_type") is None:
+        if info.data.get("entity_type") is None:
             return None
         if v is None:
             return []
@@ -203,7 +220,8 @@ class ActionContext(OPModel):
             self.project_name is None
             or self.entity_type is None
             or self.entity_ids is None
-            or self.entity_type == "list"
+            # Not project-level entities (see get_project_entity)
+            or self.entity_type in ("list", "project")
         ):
             return []
 
@@ -236,6 +254,7 @@ class ActionContext(OPModel):
             self.entity_type,
             self.entity_subtypes,
             elength,
+            self.client_type,
         )
         return hash(hash_base)
 

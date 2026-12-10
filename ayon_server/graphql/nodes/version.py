@@ -2,7 +2,6 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 import strawberry
 
-from ayon_server.entities import VersionEntity
 from ayon_server.graphql.nodes.common import BaseNode, ThumbnailInfo
 from ayon_server.graphql.nodes.entity_comment import EntityComment
 from ayon_server.graphql.resolvers.representations import get_representations
@@ -20,11 +19,6 @@ else:
     ]
     ProductNode = Annotated["ProductNode", strawberry.lazy(".product")]
     TaskNode = Annotated["TaskNode", strawberry.lazy(".task")]
-
-
-@VersionEntity.strawberry_attrib()
-class VersionAttribType:
-    pass
 
 
 @strawberry.type
@@ -51,6 +45,8 @@ class VersionNode(BaseNode):
 
     _folder_path: strawberry.Private[str | None] = None
 
+    _product: strawberry.Private[ProductNode | None] = None
+
     # GraphQL specifics
 
     representations: RepresentationsConnection = strawberry.field(
@@ -60,12 +56,26 @@ class VersionNode(BaseNode):
 
     @strawberry.field(description="Parent product of the version")
     async def product(self, info: Info) -> ProductNode:
+        if self._product:
+            return self._product
+
         record = await info.context["product_loader"].load(
             (self.project_name, self.product_id)
         )
-        return await info.context["product_from_record"](
+        product = await info.context["product_from_record"](
             self.project_name, record, info.context
         )
+
+        if product:
+            folder_record = await info.context["folder_loader"].load(
+                (self.project_name, product.folder_id)
+            )
+            folder = await info.context["folder_from_record"](
+                self.project_name, folder_record, info.context
+            )
+            product._folder = folder
+
+        return product
 
     @strawberry.field(description="Task")
     async def task(self, info: Info) -> TaskNode | None:
@@ -77,10 +87,6 @@ class VersionNode(BaseNode):
         return await info.context["task_from_record"](
             self.project_name, record, info.context
         )
-
-    @strawberry.field
-    def attrib(self) -> VersionAttribType:
-        return VersionAttribType(**self.processed_attrib())
 
     @strawberry.field()
     def parents(self) -> list[str]:
@@ -99,6 +105,41 @@ async def version_from_record(
     project_name: str, record: dict[str, Any], context: dict[str, Any]
 ) -> VersionNode:
     """Construct a version node from a DB row."""
+
+    product = None
+    folder = None
+    if context:
+        product_data = {}
+        folder_data = {}
+        for key, value in record.items():
+            if key.startswith("_product_"):
+                key = key.removeprefix("_product_")
+                product_data[key] = value
+
+            if key.startswith("_folder_"):
+                key = key.removeprefix("_folder_")
+                folder_data[key] = value
+
+        if product_data.get("id"):
+            try:
+                cfun = context["product_from_record"]
+                if product_data is None:
+                    product = None
+                else:
+                    product = await cfun(project_name, product_data, context=context)
+            except KeyError:
+                pass
+
+        if product and folder_data.get("id"):
+            try:
+                cfun = context["folder_from_record"]
+                if folder_data is None:
+                    folder = None
+                else:
+                    folder = await cfun(project_name, folder_data, context=context)
+                    product._folder = folder
+            except KeyError:
+                pass
 
     current_user = context["user"]
     author = record["author"]
@@ -164,6 +205,7 @@ async def version_from_record(
         is_latest=record.get("is_latest", False),
         is_latest_done=record.get("is_latest_done", False),
         latest_comments=[EntityComment(**comment) for comment in latest_comments],
+        _product=product,
         _folder_path=folder_path,
         _attrib=record["attrib"] or {},
         _user=current_user,

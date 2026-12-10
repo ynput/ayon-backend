@@ -11,14 +11,15 @@ from ayon_server.exceptions import BadRequestException
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.settings.anatomy import Anatomy
+from ayon_server.settings.anatomy.link_types import default_link_types
 
 
 def anatomy_to_project_data(anatomy: Anatomy) -> dict[str, Any]:
     """Convert anatomy to project data."""
-    task_types = [t.dict() for t in anatomy.task_types]
-    folder_types = [t.dict() for t in anatomy.folder_types]
-    statuses = [t.dict() for t in anatomy.statuses]
-    tags = [t.dict() for t in anatomy.tags]
+    task_types = [t.model_dump() for t in anatomy.task_types]
+    folder_types = [t.model_dump() for t in anatomy.folder_types]
+    statuses = [t.model_dump() for t in anatomy.statuses]
+    tags = [t.model_dump() for t in anatomy.tags]
 
     config: dict[str, Any] = {}
     config["roots"] = {}
@@ -38,19 +39,19 @@ def anatomy_to_project_data(anatomy: Anatomy) -> dict[str, Any]:
         }
     }
 
-    config["entityNaming"] = anatomy.entity_naming.dict(
+    config["entityNaming"] = anatomy.entity_naming.model_dump(
         exclude_defaults=True,
         exclude_unset=True,
         exclude_none=True,
     )
 
-    config["productBaseTypes"] = anatomy.product_base_types.dict(
+    config["productBaseTypes"] = anatomy.product_base_types.model_dump(
         exclude_defaults=True,
         exclude_unset=True,
         exclude_none=True,
     )
 
-    templates = anatomy.templates.dict()
+    templates = anatomy.templates.model_dump()
     for template_type in (
         "work",
         "publish",
@@ -82,13 +83,35 @@ def anatomy_to_project_data(anatomy: Anatomy) -> dict[str, Any]:
             )
         )
 
+    existing_link_types = {lt.name for lt in anatomy.link_types}
+    for default_link_type in default_link_types:
+        if default_link_type.name in existing_link_types:
+            continue
+
+        logger.debug(
+            f"Adding missing default link type {default_link_type.name} "
+            "to project anatomy"
+        )
+        link_types.append(
+            LinkTypeModel(
+                name=default_link_type.name,
+                link_type=default_link_type.link_type,
+                input_type=default_link_type.input_type,
+                output_type=default_link_type.output_type,
+                data={
+                    "color": default_link_type.color,
+                    "style": default_link_type.style,
+                },
+            )
+        )
+
     result = {
         "task_types": task_types,
         "folder_types": folder_types,
         "link_types": link_types,
         "statuses": statuses,
         "tags": tags,
-        "attrib": anatomy.attributes.dict(),
+        "attrib": dict(anatomy.attributes),
         "config": config,
     }
 

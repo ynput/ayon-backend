@@ -6,11 +6,11 @@ This is all the information needed to display the action in the frontend.
 
 from typing import Annotated, Any
 
-from pydantic import validator
+from pydantic import field_validator
 
 from ayon_server.forms.simple_form import SimpleFormField
 from ayon_server.models import IconModel
-from ayon_server.types import Field, OPModel
+from ayon_server.types import ClientType, Field, OPModel
 
 
 class BaseActionManifest(OPModel):
@@ -107,7 +107,8 @@ class BaseActionManifest(OPModel):
         ),
     ] = None
 
-    @validator("config_fields", pre=True)
+    @field_validator("config_fields", mode="before")
+    @classmethod
     def validate_config_fields(cls, v: Any) -> list[dict[str, Any]] | None:
         return list(v) if isinstance(v, list) else None
 
@@ -179,6 +180,20 @@ class SimpleActionManifest(BaseActionManifest):
             description="Allow multiple entities to be selected",
         ),
     ] = False
+
+    client_types: Annotated[
+        list[ClientType] | None,
+        Field(
+            title="Client Types",
+            description=(
+                "Client types the action is available in. "
+                "None or an empty list means all clients. "
+                "The action is also shown when the client "
+                "does not send its type."
+            ),
+            example=["desktop"],
+        ),
+    ] = None
 
 
 class DynamicActionManifest(BaseActionManifest):

@@ -1,20 +1,28 @@
 from typing import Any, Literal
 
+from ayon_server.entities.project import clear_project_caches
 from ayon_server.enum.base_resolver import BaseEnumResolver
 from ayon_server.enum.enum_item import EnumItem
 from ayon_server.enum.enum_registry import EnumRegistry
 from ayon_server.exceptions import BadRequestException
 from ayon_server.helpers.project_list import normalize_project_name
 from ayon_server.lib.postgres import Postgres
-from ayon_server.lib.redis import Redis
 from ayon_server.settings.enum import get_primary_anatomy_preset
+from ayon_server.types import AttributeType
 
 
 class FolderTypesEnumResolver(BaseEnumResolver):
-    name = "folderTypes"
+    """List of all folder types available in the project.
 
-    async def get_accepted_params(self) -> dict[str, type]:
-        return {"project_name": str}
+    If no project_name is provided, it will return the default folder types
+    from the primary anatomy preset.
+    """
+
+    name = "folderTypes"
+    label = "Folder Types"
+
+    async def get_accepted_params(self) -> dict[str, AttributeType]:
+        return {"project_name": "string"}
 
     async def resolve(self, context: dict[str, Any]) -> list[EnumItem]:
         project_name = context.get("project_name")
@@ -80,15 +88,21 @@ class FolderTypesEnumResolver(BaseEnumResolver):
                     "shortName": item.short_name or str(item.value)[0:3],
                 },
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)
 
 
 class TaskTypesEnumResolver(BaseEnumResolver):
-    name = "taskTypes"
+    """List of all task types available in the project.
 
-    async def get_accepted_params(self) -> dict[str, type]:
-        return {"project_name": str}
+    If no project_name is provided, it will return the default task types
+    from the primary anatomy preset.
+    """
+
+    name = "taskTypes"
+    label = "Task Types"
+
+    async def get_accepted_params(self) -> dict[str, AttributeType]:
+        return {"project_name": "string"}
 
     async def resolve(self, context: dict[str, Any]) -> list[EnumItem]:
         project_name = context.get("project_name")
@@ -149,17 +163,17 @@ class TaskTypesEnumResolver(BaseEnumResolver):
                     "shortName": item.short_name or str(item.value)[0:3],
                 },
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)
 
 
 class StatusesEnumResolver(BaseEnumResolver):
     name = "statuses"
+    label = "Statuses"
 
-    async def get_accepted_params(self) -> dict[str, type]:
+    async def get_accepted_params(self) -> dict[str, AttributeType]:
         return {
-            "project_name": str,
-            "entity_type": str,
+            "project_name": "string",
+            "entity_type": "string",
         }
 
     @classmethod
@@ -260,15 +274,15 @@ class StatusesEnumResolver(BaseEnumResolver):
                 item.value,
                 data,
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)
 
 
 class TagsEnumResolver(BaseEnumResolver):
     name = "tags"
+    label = "Tags"
 
-    async def get_accepted_params(self) -> dict[str, type]:
-        return {"project_name": str}
+    async def get_accepted_params(self) -> dict[str, AttributeType]:
+        return {"project_name": "string"}
 
     async def resolve(self, context: dict[str, Any]) -> list[EnumItem]:
         project_name = context.get("project_name")
@@ -320,5 +334,4 @@ class TagsEnumResolver(BaseEnumResolver):
                 item.value,
                 {"color": item.color or "#808080", "name": item.value},
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)

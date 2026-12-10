@@ -1,11 +1,17 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from ayon_server.access.utils import folder_access_list
 from ayon_server.api.dependencies import CurrentUser, ProjectName
+from ayon_server.graphql.resolvers.common import (
+    TEXT_SEARCH_SCOPES,
+    build_search_conditions,
+    build_text_search,
+    get_resolved_attrib_expression,
+)
 from ayon_server.lib.postgres import Postgres
 from ayon_server.sqlfilter import QueryFilter, build_filter
 from ayon_server.types import Field, OPModel
-from ayon_server.utils import SQLTool, slugify
+from ayon_server.utils import SQLTool
 
 from .router import router
 
@@ -20,7 +26,9 @@ class FolderSearchRequest(OPModel):
         str | None,
         Field(
             title="Text search",
-            description="'fulltext' search used to resolve the tasks",
+            description="'fulltext' search used to resolve the tasks"
+            " (deprecated: use textSearch with textSearchScope ['task'])",
+            deprecated=True,
         ),
     ] = None
 
@@ -36,7 +44,9 @@ class FolderSearchRequest(OPModel):
         str | None,
         Field(
             title="Folder Text search",
-            description="'fulltext' search used to resolve the folders",
+            description="'fulltext' search used to resolve the folders"
+            " (deprecated: use textSearch)",
+            deprecated=True,
         ),
     ] = None
 
@@ -44,7 +54,28 @@ class FolderSearchRequest(OPModel):
         str | None,
         Field(
             title="Global Text search",
-            description="Unified 'fulltext' search applied to both tasks and folders",
+            description="Unified 'fulltext' search applied to both tasks and folders"
+            " (deprecated: use textSearch with textSearchScope ['folder', 'task'])",
+            deprecated=True,
+        ),
+    ] = None
+
+    text_search: Annotated[
+        str | None,
+        Field(
+            title="Text search",
+            description="Folders with a match of `textSearchScope` for all words"
+            " (paths, names, labels and attributes anywhere; descriptions and"
+            " comments from the beginning of a word). Comma separates alternatives.",
+        ),
+    ] = None
+
+    text_search_scope: Annotated[
+        list[Literal["folder", "task", "product", "version", "comment"]] | None,
+        Field(
+            title="Text search scope",
+            description="Entity types searched by `textSearch` (folder by default)",
+            example=TEXT_SEARCH_SCOPES["folder"],
         ),
     ] = None
 
@@ -114,31 +145,16 @@ async def search_folders(
         # we create a CTE returning union of task.folder_id and folder.id
         # matching the search and thenwe join this CTE in the main query
         # to filter folders
-        parts = payload.search.split(",")
 
-        t1_conds = []
-        f1_conds = []
+        task_search_cond = build_search_conditions(
+            payload.search,
+            ["tasks.name", "tasks.label", "tasks.task_type", "e.path"],
+        )
 
-        for part in parts:
-            terms = slugify(part, make_set=True, split_chars=" ")
-            t2_conds = []
-            f2_conds = []
-            for term in terms:
-                t2_conds.append(
-                    f"(tasks.name ILIKE '%{term}%'"
-                    f"OR tasks.label ILIKE '%{term}%'"
-                    f"OR tasks.task_type ILIKE '%{term}%'"
-                    f"OR e.path ILIKE '%{term}%')"
-                )
-                f2_conds.append(
-                    f"(folders.name ILIKE '%{term}%' OR "
-                    f"folders.label ILIKE '%{term}%' OR "
-                    f"e.path ILIKE '%{term}%')"
-                )
-            f1_conds.append(SQLTool.conditions(f2_conds, "AND", add_where=False))
-            t1_conds.append(SQLTool.conditions(t2_conds, "AND", add_where=False))
-        task_search_cond = SQLTool.conditions(t1_conds, "OR", add_where=False)
-        folder_search_cond = SQLTool.conditions(f1_conds, "OR", add_where=False)
+        folder_search_cond = build_search_conditions(
+            payload.search,
+            ["folders.name", "folders.label", "e.path"],
+        )
 
         sql_cte.append(
             f"""
@@ -165,6 +181,13 @@ async def search_folders(
             """
         )
 
+    if payload.text_search:
+        cte, condition = await build_text_search(
+            user, project_name, "folder", payload.text_search, payload.text_search_scope
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
+
     #
     # Filtering by tasks
     #
@@ -177,26 +200,20 @@ async def search_folders(
                 payload.task_filter,
                 table_prefix="tasks",
                 column_whitelist=TASK_ALLOWED_KEYS,
-                column_map={"attrib": "(ex.attrib || tasks.attrib)"},
+                column_map={
+                    "attrib": get_resolved_attrib_expression(
+                        "task", "tasks.attrib", inherited="ex.attrib"
+                    )
+                },
             ):
                 task_conditions.append(tcond)
 
         if payload.task_search:
-            parts = payload.task_search.split(",")
-            t1_conds = []
-
-            for part in parts:
-                terms = slugify(part, make_set=True, split_chars=" ")
-                t2_conds = []
-                for term in terms:
-                    t2_conds.append(
-                        f"(tasks.name ILIKE '%{term}%'"
-                        f"OR tasks.label ILIKE '%{term}%'"
-                        f"OR tasks.task_type ILIKE '%{term}%'"
-                        f"OR ex.path ILIKE '%{term}%')"
-                    )
-                t1_conds.append(SQLTool.conditions(t2_conds, "AND", add_where=False))
-            task_conditions.append(SQLTool.conditions(t1_conds, "OR", add_where=False))
+            if cond := build_search_conditions(
+                payload.task_search,
+                ["tasks.name", "tasks.label", "tasks.task_type", "ex.path"],
+            ):
+                task_conditions.append(cond)
 
         sql_cte.append(
             f"""
@@ -227,27 +244,35 @@ async def search_folders(
             column_whitelist=FOLDER_ALLOWED_FIELDS,
             table_prefix="folders",
             column_map={
-                "attrib": "e.attrib",
+                "attrib": get_resolved_attrib_expression(
+                    "folder",
+                    "folders.attrib",
+                    inherited="parent_ex.attrib",
+                    project="pr.attrib",
+                ),
                 "path": "e.path",
             },
         ):
             sql_conditions.append(fcond)
+            sql_joins.extend(
+                [
+                    f"""
+                    LEFT JOIN project_{project_name}.exported_attributes AS parent_ex
+                    ON folders.parent_id = parent_ex.folder_id
+                    """,
+                    f"""
+                    INNER JOIN public.projects AS pr
+                    ON pr.name ILIKE '{project_name}'
+                    """,
+                ]
+            )
 
     if payload.folder_search:
-        parts = payload.folder_search.split(",")
-        t1_conds = []
-
-        for part in parts:
-            terms = slugify(part, make_set=True, split_chars=" ")
-            t2_conds = []
-            for term in terms:
-                t2_conds.append(
-                    f"(folders.name ILIKE '%{term}%' OR "
-                    f"folders.label ILIKE '%{term}%' OR "
-                    f"e.path ILIKE '%{term}%')"
-                )
-            t1_conds.append(SQLTool.conditions(t2_conds, "AND", add_where=False))
-        sql_conditions.append(SQLTool.conditions(t1_conds, "OR", add_where=False))
+        if cond := build_search_conditions(
+            payload.folder_search,
+            ["folders.name", "folders.label", "e.path"],
+        ):
+            sql_conditions.append(cond)
 
     facl = await folder_access_list(user, project_name, "read")
     if facl is not None:

@@ -13,6 +13,7 @@ async def save_entity_list(
     user: UserEntity | None = None,
     sender: str | None = None,
     sender_type: str | None = None,
+    create_events: bool = True,
 ) -> EntityListSummary:
     """
     Save the entity list to the database.
@@ -128,6 +129,25 @@ async def save_entity_list(
                     folder_path = $9,
                     updated_at = NOW(),
                     updated_by = $11
+                WHERE (
+                    entity_list_items.entity_list_id,
+                    entity_list_items.entity_id,
+                    entity_list_items.position,
+                    entity_list_items.label,
+                    entity_list_items.attrib,
+                    entity_list_items.data,
+                    entity_list_items.tags,
+                    entity_list_items.folder_path
+                ) IS DISTINCT FROM (
+                    EXCLUDED.entity_list_id,
+                    EXCLUDED.entity_id,
+                    EXCLUDED.position,
+                    EXCLUDED.label,
+                    EXCLUDED.attrib,
+                    EXCLUDED.data,
+                    EXCLUDED.tags,
+                    EXCLUDED.folder_path
+                )
                 """,
                 item.id,
                 payload.id,
@@ -153,6 +173,7 @@ async def save_entity_list(
     summary = EntityListSummary(
         id=payload.id,
         entity_list_type=payload.entity_list_type,
+        entity_list_folder_id=payload.entity_list_folder_id,
         entity_type=payload.entity_type,
         label=payload.label,
         count=len(payload.items),
@@ -160,13 +181,15 @@ async def save_entity_list(
 
     description = f"Entity list {payload.label} {mode}"
 
-    await EventStream.dispatch(
-        f"entity_list.{mode}",
-        description=description,
-        summary=summary.dict(),
-        project=project_name,
-        user=user.name if user else None,
-        sender=sender,
-        sender_type=sender_type,
-    )
+    if create_events:
+        await EventStream.dispatch(
+            f"entity_list.{mode}",
+            description=description,
+            summary=summary.model_dump(),
+            project=project_name,
+            user=user.name if user else None,
+            sender=sender,
+            sender_type=sender_type,
+        )
+
     return summary

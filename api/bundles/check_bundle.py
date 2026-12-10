@@ -1,25 +1,29 @@
+import re
 from typing import TYPE_CHECKING, Literal
 
-import semver
-
+from api.desktop.deps import get_manifest
+from api.desktop.installers import get_installers
 from ayon_server.addons.library import AddonLibrary
 from ayon_server.exceptions import NotFoundException
 from ayon_server.types import Field, OPModel
+from ayon_server.utils.semver import is_compatible_version
 from ayon_server.version import __version__ as ayon_version
 
-from .models import BundleModel, BundlePatchModel
+from .models import BundleModel
 
 if TYPE_CHECKING:
     pass
 
 
-def is_compatible(version: str, requirements: str) -> bool:
-    conditions = requirements.split(",")
-    for condition in conditions:
-        condition = condition.strip()
-        if not semver.match(version, condition):
-            return False
-    return True
+# Project bundle placeholders are not real addon versions
+PLACEHOLDER_VERSIONS = ("__inherit__", "__disable__")
+
+
+def _python_minor(version: str) -> tuple[int, int] | None:
+    """Return (major, minor) of a Python version string, None if unparseable."""
+    if m := re.match(r"\s*(\d+)\.(\d+)", version):
+        return int(m.group(1)), int(m.group(2))
+    return None
 
 
 class BundleIssueModel(OPModel):
@@ -38,7 +42,8 @@ class CheckBundleResponseModel(OPModel):
             return "Bundle is valid"
         for issue in self.issues:
             if issue.severity == "error":
-                msg = f"{issue.addon}: {issue.message}"
+                prefix = f"{issue.addon}: " if issue.addon else ""
+                msg = f"{prefix}{issue.message}"
         return f"Failed to validate bundle: {msg}"
 
 
@@ -48,15 +53,17 @@ async def get_active_services() -> list[dict[str, str]]:
 
 
 async def check_bundle(
-    bundle: BundleModel | BundlePatchModel,
+    bundle: BundleModel,
 ) -> CheckBundleResponseModel:
     issues: list[BundleIssueModel] = []
 
     if bundle.addons is None:
         return CheckBundleResponseModel(success=True)
 
+    addon_types: set[str] = set()
+
     for addon_name, addon_version in bundle.addons.items():
-        if addon_version is None:
+        if addon_version is None or addon_version in PLACEHOLDER_VERSIONS:
             continue
         try:
             addon = AddonLibrary.addon(addon_name, addon_version)
@@ -71,6 +78,8 @@ async def check_bundle(
             )
             continue
 
+        addon_types.add(addon.addon_type)
+
         if addon.compatibility is None:
             # No compatibility information available,
             # we assume it's compatible with everything.
@@ -80,7 +89,7 @@ async def check_bundle(
 
         if compat.server_version is not None:
             # Check if the server version is compatible
-            if not is_compatible(ayon_version, compat.server_version):
+            if not is_compatible_version(ayon_version, compat.server_version):
                 msg = f"Ayon server {addon.compatibility.server_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -104,7 +113,9 @@ async def check_bundle(
                 )
                 continue
 
-            if not is_compatible(bundle.installer_version, compat.launcher_version):
+            if not is_compatible_version(
+                bundle.installer_version, compat.launcher_version
+            ):
                 msg = f"Launcher {compat.launcher_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -123,6 +134,11 @@ async def check_bundle(
 
         for r_name, r_version in (compat.required_addons or {}).items():
             b_version = bundle.addons.get(r_name)
+            if b_version == "__disable__":
+                b_version = None
+            elif b_version == "__inherit__":
+                # Actual version comes from the base bundle, we cannot check it here
+                continue
 
             if b_version is None:
                 if r_version is not None:
@@ -147,7 +163,7 @@ async def check_bundle(
                     )
                 )
 
-            elif not is_compatible(b_version, r_version):
+            elif not is_compatible_version(b_version, r_version):
                 msg = f"{r_name} {r_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -162,10 +178,10 @@ async def check_bundle(
 
         for r_name, r_version in (compat.soft_required_addons or {}).items():
             b_version = bundle.addons.get(r_name)
-            if b_version is None or r_version is None:
+            if b_version in (None, *PLACEHOLDER_VERSIONS) or r_version is None:
                 # compatible addon is not required
                 continue
-            if not is_compatible(b_version, r_version):
+            if not is_compatible_version(b_version, r_version):
                 msg = f"{r_name} {r_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -182,11 +198,11 @@ async def check_bundle(
 
         for r_name, r_version in (compat.compatible_addons or {}).items():
             b_version = bundle.addons.get(r_name)
-            if b_version is None or r_version is None:
+            if b_version in (None, *PLACEHOLDER_VERSIONS) or r_version is None:
                 # compatible addon is not required
                 continue
 
-            if not is_compatible(b_version, r_version):
+            if not is_compatible_version(b_version, r_version):
                 msg = f"only compatible with {r_name} {r_version}"
                 issues.append(
                     BundleIssueModel(
@@ -197,5 +213,102 @@ async def check_bundle(
                     )
                 )
 
+    # Check for Python version installer compatibility with dependency packs
+    # We don't need dependency packages for server-only bundles
+    if "pipeline" in addon_types:
+        if not bundle.dependency_packages.root:
+            issues.append(
+                BundleIssueModel(
+                    severity="warning",
+                    addon=None,
+                    message=(f"Bundle {bundle.name} doesn't have dependency packages."),
+                    required_addon=None,
+                )
+            )
+        else:
+            # check pythons in all packages
+            for platform, filename in bundle.dependency_packages.root.items():
+                if not filename:
+                    continue
+
+                package_issue = await _validate_python_package_compatibility(
+                    bundle, platform, filename
+                )
+                if package_issue:
+                    issues.append(package_issue)
+
     has_errors = any(issue.severity == "error" for issue in issues)
     return CheckBundleResponseModel(success=not has_errors, issues=issues)
+
+
+async def _validate_python_package_compatibility(
+    bundle: BundleModel,
+    platform_name: Literal["windows", "linux", "darwin"],
+    package_filename: str,
+) -> BundleIssueModel | None:
+    """Validates a single package's Python compatibility against the installer.
+
+    Returns a BundleIssueModel if an issue is found, otherwise None.
+    """
+    try:
+        manifest = await get_manifest(package_filename)
+    except Exception:
+        return BundleIssueModel(
+            severity="error",
+            addon=None,
+            message=f"Dependency package '{package_filename}' "
+            f"manifest could not be loaded.",
+            required_addon=None,
+        )
+
+    package_python_version = manifest.python_version
+    if not package_python_version:
+        return None
+
+    # 2. Fetch and validate installer
+    installer_list = await get_installers(bundle.installer_version, platform_name)
+    if not installer_list or len(installer_list.installers) != 1:
+        num_found = len(installer_list.installers) if installer_list else 0
+        return BundleIssueModel(
+            severity="error",
+            addon=None,
+            message=(
+                f"Found {num_found} installers for {bundle.name} "
+                f"on platform {platform_name}, expected 1."
+            ),
+            required_addon=None,
+        )
+
+    installer = installer_list.installers[0]
+    installer_python_version = installer.python_version
+    if not installer_python_version:
+        return None
+
+    # Compiled wheels are bound to the minor version (cp311, cp312...),
+    # so patch versions of the dependency package and installer may differ
+    package_minor = _python_minor(package_python_version)
+    installer_minor = _python_minor(installer_python_version)
+    if package_minor is None or installer_minor is None:
+        return BundleIssueModel(
+            severity="warning",
+            addon=None,
+            message=(
+                f"Unable to compare Python versions of dependency package "
+                f"'{package_filename}' ({package_python_version}) and installer "
+                f"'{installer.filename}' ({installer_python_version})."
+            ),
+            required_addon=None,
+        )
+    if package_minor == installer_minor:
+        return None
+
+    return BundleIssueModel(
+        severity="error",
+        addon=None,
+        message=(
+            f"Dependency package '{package_filename}' on '{platform_name}' "
+            f"requires Python {package_python_version}, "
+            f"but installer '{installer.filename}' uses {installer_python_version}."
+        ),
+        required_addon=None,
+    )

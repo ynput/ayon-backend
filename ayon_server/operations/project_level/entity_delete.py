@@ -1,6 +1,5 @@
 from typing import Any
 
-from ayon_server.config import ayonconfig
 from ayon_server.entities import UserEntity
 from ayon_server.entities.core import ProjectLevelEntity
 from ayon_server.exceptions import ForbiddenException
@@ -25,7 +24,8 @@ async def delete_project_level_entity(
         await entity.ensure_delete_access(user)
 
     if operation.force and user and not user.is_manager:
-        raise ForbiddenException("Only managers can force delete")
+        if not user.permissions(project_name).project.force_delete:
+            raise ForbiddenException("You are not allowed to force delete")
 
     #
     # Create events and delete the entity
@@ -41,7 +41,6 @@ async def delete_project_level_entity(
             "user": user.name if user else None,
         }
     ]
-    if ayonconfig.audit_trail:
-        events[0]["payload"] = {"entityData": entity.dict_simple()}
+    events[0]["payload"] = {"entityData": entity.dict_simple()}
     await entity.delete(force=operation.force, auto_commit=False)
     return entity.id, events, 204

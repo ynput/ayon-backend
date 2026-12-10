@@ -39,24 +39,24 @@ PViewType = Annotated[
     str,
     Path(
         title="View type",
-        regex=NAME_REGEX,
-        example="overview",
+        pattern=NAME_REGEX,
+        examples=["overview"],
     ),
 ]
 PViewId = Annotated[
     str,
     Path(
         title="View ID",
-        regex=r"^[0-9a-f]{32}$",
-        example=create_uuid(),
+        pattern=r"^[0-9a-f]{32}$",
+        examples=[create_uuid()],
     ),
 ]
 QProjectName = Annotated[
     str | None,
     Query(
         title="Project name",
-        example="my_project",
-        regex=PROJECT_NAME_REGEX,
+        examples=["my_project"],
+        pattern=PROJECT_NAME_REGEX,
     ),
 ]
 
@@ -93,6 +93,7 @@ async def list_views(
         res = project_views + studio_views
         for row in res:
             access_level = EntityAccessHelper.MANAGE
+            shared_with_me = True
 
             if row["visibility"] == "public":
                 try:
@@ -103,13 +104,38 @@ async def list_views(
                         owner=row["owner"],
                         default_open=False,
                         project=project,
+                        studio_scope=project is None,
                     )
                 except ForbiddenException as e:
                     access_level = e.extra.get("access_level", 0)
                     if access_level < EntityAccessHelper.READ:
                         continue
 
-            views.append(row_to_list_item(row, access_level=access_level))
+                if user.is_manager and row["owner"] != user.name:
+                    # Managers see every public view. Flag the ones
+                    # that are not shared with them, so the client can
+                    # keep them out of the way.
+                    try:
+                        await EntityAccessHelper.check(
+                            user,
+                            access=row.get("access") or {},
+                            level=EntityAccessHelper.READ,
+                            owner=row["owner"],
+                            default_open=False,
+                            project=project,
+                            studio_scope=project is None,
+                            ignore_manager=True,
+                        )
+                    except ForbiddenException:
+                        shared_with_me = False
+
+            views.append(
+                row_to_list_item(
+                    row,
+                    access_level=access_level,
+                    shared_with_me=shared_with_me,
+                )
+            )
     return ViewListModel(views=views)
 
 
@@ -256,6 +282,7 @@ async def get_view(
                     owner=row["owner"],
                     default_open=False,
                     project=project,
+                    studio_scope=project is None,
                 )
                 access_level = EntityAccessHelper.MANAGE
             except ForbiddenException as e:
@@ -308,7 +335,7 @@ async def create_view(
         """
 
         if isinstance(payload.settings, OPModel):
-            settings_dict = payload.settings.dict()
+            settings_dict = payload.settings.model_dump()
         elif isinstance(payload.settings, dict):
             settings_dict = payload.settings
         else:
@@ -376,11 +403,12 @@ async def update_view(
             owner=res["owner"],
             default_open=False,
             project=project,
+            studio_scope=project is None,
         )
 
         # Update the view with the new settings
 
-        update_dict = payload.dict(exclude_unset=True)
+        update_dict = payload.model_dump(exclude_unset=True)
 
         label = update_dict.get("label", res["label"])
         working = update_dict.get("working", res["working"])
