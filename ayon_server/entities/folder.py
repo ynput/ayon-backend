@@ -19,6 +19,7 @@ from ayon_server.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+from ayon_server.helpers.folder_queries import has_versions_sql
 from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
 from ayon_server.helpers.inherited_attributes import (
     rebuild_inherited_attributes,
@@ -29,24 +30,7 @@ from ayon_server.logging import logger
 from ayon_server.types import ProjectLevelEntityType
 from ayon_server.utils import SQLTool, dict_exclude, json_dumps, json_loads
 
-BASE_GET_QUERY = """
-    WITH RECURSIVE folder_closure AS (
-        SELECT id AS ancestor_id, id AS descendant_id
-        FROM project_{project_name}.folders
-        UNION ALL
-        SELECT fc.ancestor_id, f.id AS descendant_id
-        FROM folder_closure fc
-        JOIN project_{project_name}.folders f
-        ON f.parent_id = fc.descendant_id
-    ),
-
-    folder_with_versions AS (
-        SELECT DISTINCT fc.ancestor_id
-        FROM folder_closure fc
-        JOIN project_{project_name}.products p ON p.folder_id = fc.descendant_id
-        JOIN project_{project_name}.versions v ON v.product_id = p.id
-    )
-
+BASE_GET_QUERY = f"""
     SELECT
         entity.id as id,
         entity.name as name,
@@ -66,21 +50,25 @@ BASE_GET_QUERY = """
         hierarchy.path as path,
         ia.attrib AS inherited_attrib,
         p.attrib AS project_attrib,
-        (fwv.ancestor_id IS NOT NULL)::BOOLEAN AS has_versions
+        {has_versions_sql("{project_name}", "entity.id")} AS has_versions
 
-    FROM project_{project_name}.folders as entity
+    FROM project_{{project_name}}.folders as entity
 
-    INNER JOIN project_{project_name}.hierarchy as hierarchy
-    ON entity.id = hierarchy.id
+    -- Per-row lookups (OFFSET 0 keeps them from being flattened into joins).
+    -- The has_versions estimate is huge, so the planner would otherwise pick
+    -- joins that scan the whole table when callers add ORDER BY and LIMIT.
+    CROSS JOIN LATERAL (
+        SELECT h.path FROM project_{{project_name}}.hierarchy AS h
+        WHERE h.id = entity.id OFFSET 0
+    ) AS hierarchy
 
-    LEFT JOIN project_{project_name}.exported_attributes as ia
-    ON entity.parent_id = ia.folder_id
-
-    LEFT JOIN folder_with_versions fwv
-    ON fwv.ancestor_id = entity.id
+    LEFT JOIN LATERAL (
+        SELECT e.attrib FROM project_{{project_name}}.exported_attributes AS e
+        WHERE e.folder_id = entity.parent_id OFFSET 0
+    ) AS ia ON true
 
     INNER JOIN public.projects as p
-    ON p.name ILIKE '{project_name}'
+    ON p.name ILIKE '{{project_name}}'
 """
 
 

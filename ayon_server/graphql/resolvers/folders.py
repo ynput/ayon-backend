@@ -8,6 +8,7 @@ from ayon_server.graphql.connections import FoldersConnection
 from ayon_server.graphql.edges import FolderEdge
 from ayon_server.graphql.nodes.folder import FolderNode
 from ayon_server.graphql.types import Info
+from ayon_server.helpers.folder_queries import has_versions_sql
 from ayon_server.helpers.hierarchy_cache import AYON_INTERNAL_FOLDER_NAME
 from ayon_server.sqlfilter import QueryFilter, build_filter
 from ayon_server.types import (
@@ -324,25 +325,9 @@ async def get_folders(
             """
         )
 
-    if fields.any_endswith("hasVersions"):
-        # Recursive: true when the folder or any of its descendants has a version
-        sql_columns.append(
-            f"""
-            EXISTS (
-                WITH RECURSIVE subtree AS (
-                    SELECT folders.id
-                    UNION ALL
-                    SELECT f.id
-                    FROM project_{project_name}.folders f
-                    JOIN subtree s ON f.parent_id = s.id
-                )
-                SELECT 1 FROM subtree s
-                JOIN project_{project_name}.products p ON p.folder_id = s.id
-                JOIN project_{project_name}.versions v ON v.product_id = p.id
-                OFFSET 0
-            ) AS has_versions
-            """
-        )
+    # Recursive: true when the folder or any of its descendants has a version
+    # (added around the page query below)
+    with_has_versions = fields.any_endswith("hasVersions")
 
     if fields.any_endswith("latestComments"):
         comments = latest_comments_sql(project_name, "folder", "folders.id")
@@ -766,14 +751,26 @@ async def get_folders(
         FROM raw_data;
         """
 
-    query = f"""
-        {cte}
-        {raw_data_start}
+    page_query = f"""
         SELECT {cursor}, {", ".join(sql_columns)}
         FROM project_{project_name}.folders AS folders
         {" ".join(sql_joins)}
         {SQLTool.conditions(sql_conditions)}
         {ordering}
+    """
+
+    if with_has_versions:
+        # Evaluated on the selected rows only, in their order. Inside the page
+        # query, its large cost estimate made the planner pick whole-table joins.
+        page_query = f"""
+        SELECT page.*, {has_versions_sql(project_name, "page.id")} AS has_versions
+        FROM ({page_query}) AS page
+        """
+
+    query = f"""
+        {cte}
+        {raw_data_start}
+        {page_query}
         {raw_data_end}
     """
     # Keep it here for debugging :)

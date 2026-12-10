@@ -231,6 +231,55 @@ class TestFolders:
         forced = project.op("update", "folder", folder_id, {"name": name()}, force=True)
         assert forced["success"]
 
+    def test_has_versions(self, project: TempProject, graphql: GraphQL):
+        """A folder has versions when it or any of its descendants has one."""
+        root = folder(project)
+        child = folder(project, root)
+        leaf = folder(project, child)
+        version(project, product(project, leaf), 1)
+        empty = folder(project, root)
+        no_versions = folder(project, empty)
+        product(project, no_versions)
+        expected = {
+            root: True,
+            child: True,
+            leaf: True,
+            empty: False,
+            no_versions: False,
+        }
+
+        for folder_id, has_versions in expected.items():
+            assert project.get("folder", folder_id)["hasVersions"] is has_versions
+
+        def page(args: str) -> dict[str, Any]:
+            ids = ", ".join(f'"{i}"' for i in expected)
+            return graphql(
+                f'{{ project(name: "{project.name}") {{ '
+                f'folders(ids: [{ids}], sortBy: "name", {args}) {{ '
+                "pageInfo { hasNextPage hasPreviousPage endCursor } "
+                "edges { node { id hasVersions } } } } }"
+            )["project"]["folders"]
+
+        # Paged forwards and backwards (`last` returns the rows in reverse)
+        names = {i: project.get("folder", i)["name"] for i in expected}
+        order = sorted(expected, key=names.__getitem__)
+        for direction, more, cursor in (
+            ("first", "hasNextPage", "after"),
+            ("last", "hasPreviousPage", "before"),
+        ):
+            nodes, args = [], f"{direction}: 2"
+            while True:
+                connection = page(args)
+                nodes += [edge["node"] for edge in connection["edges"]]
+                if not connection["pageInfo"][more]:
+                    break
+                end = connection["pageInfo"]["endCursor"]
+                args = f'{direction}: 2, {cursor}: "{end}"'
+            if direction == "last":
+                nodes.reverse()
+            assert [n["id"] for n in nodes] == order, direction
+            assert {n["id"]: n["hasVersions"] for n in nodes} == expected, direction
+
     def test_delete(self, project: TempProject):
         root = folder(project)
         child = folder(project, root)
