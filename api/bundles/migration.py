@@ -120,15 +120,18 @@ async def migrate_settings(
                 )
                 continue
 
-            # perform migration of addon settings
+            # perform migration of addon settings.
+            # Collect events of all addons: listeners of settings.changed
+            # (e.g. the simple actions cache) must hear about every addon.
 
-            events = await migrate_addon_settings(
+            addon_events = await migrate_addon_settings(
                 source_addon,
                 target_addon,
                 source_variant,
                 target_variant,
                 with_projects,
             )
+            events.extend(addon_events)
 
     if events:
         create_background_task(_dispatch_events(events, user_name))
