@@ -81,9 +81,7 @@ async def rename_project(
                 old_name,
             )
         except Postgres.UniqueViolationError:
-            raise BadRequestException(
-                f"Project name {new_name} ({new_code}) already exists."
-            )
+            raise BadRequestException(f"Project {new_name} already exists.")
 
         if not project.skeleton:
             await _sanity_check_full_project(old_name)
