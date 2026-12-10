@@ -6,10 +6,15 @@ of a versions row: a scalar subquery in WHERE is several times slower on
 large projects when sorting.
 """
 
+from collections.abc import Callable
+
 from ayon_server.exceptions import BadRequestException
 
 # featuredOnly flag -> alias of its join
 FEATURED_JOINS = {"hero": "hp", "latestDone": "ldv", "latest": "lv"}
+
+# Returns a SQL condition for the given alias of a candidate version
+CandidateCondition = Callable[[str], str]
 
 
 def done_statuses_cte(project_name: str) -> str:
@@ -22,14 +27,29 @@ def done_statuses_cte(project_name: str) -> str:
         """
 
 
-def featured_version_joins(project_name: str, version_alias: str) -> dict[str, str]:
+def featured_version_joins(
+    project_name: str,
+    version_alias: str,
+    candidate_condition: CandidateCondition | None = None,
+) -> dict[str, str]:
     """LATERAL joins with the candidate versions of the row's product.
 
     `version_alias` names the versions row of the query. ldv needs
     the `done_statuses_cte`.
+
+    `candidate_condition` limits the candidates, e.g. to active versions
+    when the query lists only those. Otherwise the latest version could
+    be one the query filters out, and the product would have no featured
+    version at all.
     """
     schema = f"project_{project_name}"
     product_id = f"{version_alias}.product_id"
+
+    def candidate(alias: str) -> str:
+        if candidate_condition is None:
+            return ""
+        return f"AND {candidate_condition(alias)}"
+
     return {
         "lv": f"""
             LEFT JOIN LATERAL (
@@ -37,6 +57,7 @@ def featured_version_joins(project_name: str, version_alias: str) -> dict[str, s
                 FROM {schema}.versions lv_inner
                 WHERE lv_inner.product_id = {product_id}
                 AND lv_inner.version >= 0
+                {candidate("lv_inner")}
                 ORDER BY lv_inner.version DESC
                 LIMIT 1
             ) lv ON true
@@ -48,6 +69,7 @@ def featured_version_joins(project_name: str, version_alias: str) -> dict[str, s
                 WHERE v.product_id = {product_id}
                 AND v.version >= 0
                 AND v.status IN (SELECT name FROM done_statuses)
+                {candidate("v")}
                 ORDER BY v.version DESC
                 LIMIT 1
             ) ldv ON true
@@ -63,6 +85,7 @@ def featured_version_joins(project_name: str, version_alias: str) -> dict[str, s
                 AND v.version = ABS(h.version)
                 WHERE h.product_id = {product_id}
                 AND h.version < 0
+                {candidate("v")}
                 LIMIT 1
             ) hp ON true
             """,

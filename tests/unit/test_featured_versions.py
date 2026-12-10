@@ -29,6 +29,20 @@ def test_joins_use_the_version_alias():
         assert "versions.product_id" not in sql
 
 
+def test_candidate_condition_limits_every_candidate():
+    joins = featured_version_joins("demo", "e", lambda alias: f"{alias}.active")
+    assert "AND lv_inner.active" in joins["lv"]
+    assert "AND v.active" in joins["ldv"]
+    # The version the hero points to, not the hero version itself
+    assert "AND v.active" in joins["hp"]
+    assert "h.active" not in joins["hp"]
+
+
+def test_no_candidate_condition_by_default():
+    for sql in featured_version_joins("demo", "e").values():
+        assert ".active" not in sql
+
+
 @pytest.mark.parametrize("flags", [[], ["newest"], ["latest", "heroOnly"]])
 def test_invalid_flags_are_rejected(flags):
     with pytest.raises(BadRequestException):

@@ -34,7 +34,13 @@ from ayon_server.graphql.resolvers.pagination import (
 )
 from ayon_server.graphql.types import Info
 from ayon_server.helpers.hierarchy_cache import AYON_INTERNAL_FOLDER_NAME
-from ayon_server.sqlfilter import QueryFilter, build_filter, filter_columns
+from ayon_server.sqlfilter import (
+    QueryCondition,
+    QueryFilter,
+    build_condition,
+    build_filter,
+    filter_columns,
+)
 from ayon_server.types import (
     validate_name_list,
     validate_status_list,
@@ -51,6 +57,7 @@ from .common import (
     build_text_search,
 )
 from .featured_versions import (
+    CandidateCondition,
     done_statuses_cte,
     featured_version_id,
     featured_version_joins,
@@ -108,11 +115,87 @@ FILTER_COLUMN_SOURCES = {
 }
 
 
-def available_joins(project_name: str) -> dict[str, str]:
+def _filter_active_conditions(fq: QueryFilter) -> list[QueryCondition]:
+    """Conditions on the active state that every matching version meets.
+
+    Only conditions joined by AND (directly or in nested AND groups)
+    are returned, a condition in an OR group doesn't have to be met.
+    """
+    if fq.operator != "and" and len(fq.conditions) > 1:
+        return []
+    result: list[QueryCondition] = []
+    for condition in fq.conditions:
+        if isinstance(condition, QueryFilter):
+            result.extend(_filter_active_conditions(condition))
+        elif condition.key == "active":
+            result.append(condition)
+    return result
+
+
+def _filter_candidate_condition(condition: QueryCondition) -> CandidateCondition:
+    """The condition of the filter applied to a candidate version."""
+
+    def build(alias: str) -> str:
+        return build_condition(
+            condition, column_whitelist=["active"], table_prefix=alias
+        )
+
+    return build
+
+
+def active_candidate_condition(
+    ids: list[str] | None,
+    visibility: EntityVisibility,
+    filter: str | None,
+) -> CandidateCondition | None:
+    """Limit the latest / latest done / hero candidates by active state.
+
+    The featured version of a product is picked before the conditions
+    of the query are applied. Without this, a query for active versions
+    only would return nothing for a product whose newest version is
+    inactive, instead of its latest active version.
+
+    Only the active state applies to the candidates: an inactive version
+    is as good as deleted for a query that leaves it out. Other conditions
+    (status, tags, ...) don't change which version is the latest.
+    """
+    conditions: list[CandidateCondition] = []
+
+    # Visibility is not applied when ids are given
+    if ids is None:
+        if visibility == EntityVisibility.VISIBLE:
+            conditions.append(lambda alias: f"{alias}.active")
+        elif visibility == EntityVisibility.HIDDEN:
+            # Every version of an inactive product or folder is hidden
+            conditions.append(
+                lambda alias: (
+                    f"(NOT {alias}.active"
+                    " OR NOT products.active"
+                    " OR NOT folder_ex.active)"
+                )
+            )
+
+    if filter:
+        fq = QueryFilter(**json.loads(filter))
+        for condition in _filter_active_conditions(fq):
+            conditions.append(_filter_candidate_condition(condition))
+
+    if not conditions:
+        return None
+    return lambda alias: " AND ".join(c(alias) for c in conditions)
+
+
+def available_joins(
+    project_name: str,
+    candidate_condition: CandidateCondition | None = None,
+) -> dict[str, str]:
     """Every join the versions query can use, keyed by its SQL alias.
 
     Order matters: joins are emitted in the order they are defined here,
     so a join may only reference the versions table or an alias above it.
+
+    `candidate_condition` limits the versions the latest / latest done /
+    hero version of a product is picked from (see featured_version_joins).
     """
     return {
         "products": f"""
@@ -202,7 +285,7 @@ def available_joins(project_name: str) -> dict[str, str]:
                 LIMIT 1
             ) hv ON true
             """,
-        **featured_version_joins(project_name, "versions"),
+        **featured_version_joins(project_name, "versions", candidate_condition),
     }
 
 
@@ -224,8 +307,12 @@ class Joins:
     rather than once per returned row.
     """
 
-    def __init__(self, project_name: str) -> None:
-        self._available = available_joins(project_name)
+    def __init__(
+        self,
+        project_name: str,
+        candidate_condition: CandidateCondition | None = None,
+    ) -> None:
+        self._available = available_joins(project_name, candidate_condition)
         self._for_filter: set[str] = set()
         self._for_sort: set[str] = set()
         self._for_output: set[str] = set()
@@ -424,7 +511,12 @@ async def get_versions(
     sql_cte = []
     sql_conditions = []
 
-    joins = Joins(project_name)
+    # latestOnly / featuredOnly / isLatest pick the versions of the active
+    # state the query asks for (visibility or 'active' in the filter)
+    joins = Joins(
+        project_name,
+        active_candidate_condition(ids, visibility, filter),
+    )
     # products is unconditional in both roles: it is the root every
     # folder-side join hangs off (they all match on products.folder_id)
     # and what latestPerFolder groups by, and it supplies output columns.
