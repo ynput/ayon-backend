@@ -37,7 +37,7 @@ class ColumnStats:
 @strawberry.type(
     description=(
         "Pagination information. With last, edges are returned in reverse sort "
-        "order (newest first when sorting by creation time), unlike Relay. "
+        "order (newest first when sorting by creation time ascending), unlike Relay. "
         "To continue backwards, pass endCursor as before while hasPreviousPage "
         "is true. Using startCursor as before can repeat rows from the previous page."
     )

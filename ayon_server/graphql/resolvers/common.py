@@ -101,7 +101,7 @@ ARGLast = Annotated[
     int | None,
     argdesc(
         "Return up to this many edges in reverse sort order "
-        "(newest first when sorting by creation time). "
+        "(newest first when sorting by creation time ascending). "
         "To continue backwards, pass pageInfo.endCursor as before while "
         "pageInfo.hasPreviousPage is true. Unlike Relay, do not use startCursor."
     ),
