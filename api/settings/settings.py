@@ -8,6 +8,7 @@ from ayon_server.addons import AddonLibrary
 from ayon_server.addons.settings_caching import AddonSettingsCache, load_all_settings
 from ayon_server.api.dependencies import CurrentUser, SiteID
 from ayon_server.exceptions import NotFoundException
+from ayon_server.helpers.project_list import normalize_project_name
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import log_traceback, logger
@@ -354,6 +355,9 @@ async def get_all_settings(
     bundle explicitly (for renderfarms)
 
     """
+
+    if project_name:
+        project_name = await normalize_project_name(project_name, with_skeleton=True)
 
     if site_id and not await _site_has_settings(user.name, site_id, project_name):
         # Without saved site settings, the result is the same as without
