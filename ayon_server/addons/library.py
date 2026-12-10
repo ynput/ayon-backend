@@ -121,6 +121,36 @@ class AddonLibrary:
         cls.clear_active_versions_cache()
         return addon
 
+    @classmethod
+    def unload_removed_versions(cls) -> list[BaseServerAddon]:
+        """Unload the versions whose directory was deleted, return them.
+
+        An addon left without versions is forgotten. Broken records of
+        deleted versions are dropped too. The directories stay in
+        known_dirs: their modules are still imported, so installing the
+        same version again needs a restart (see installer.activate_addon).
+        """
+        instance = cls.getinstance()
+        removed: list[BaseServerAddon] = []
+        for addon_name, definition in list(instance.data.items()):
+            for version, addon in list(definition.versions.items()):
+                if os.path.isdir(addon.addon_dir):
+                    continue
+                logger.debug(f"Unloading deleted addon {addon_name} {version}")
+                definition.unload_version(version)
+                removed.append(addon)
+            if not definition.versions:
+                instance.data.pop(addon_name, None)
+
+        addons_dir = instance.get_addons_dir() or ""
+        for addon_name, version in list(instance.broken_addons):
+            if not os.path.isdir(os.path.join(addons_dir, addon_name, version)):
+                instance.broken_addons.pop((addon_name, version), None)
+
+        if removed:
+            cls.clear_active_versions_cache()
+        return removed
+
     def log_deprecations(self) -> None:
         """Log a summary of deprecated features used by the addons."""
         addon_deprecations = [

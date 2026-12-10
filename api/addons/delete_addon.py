@@ -2,12 +2,13 @@ import os
 from typing import Annotated
 
 import aioshutil
-from fastapi import Query
+from fastapi import Query, Request
 
 from ayon_server.addons import AddonLibrary
 from ayon_server.api.dependencies import CurrentUser
+from ayon_server.api.lifespan import unload_removed_addon_versions
 from ayon_server.api.responses import EmptyResponse
-from ayon_server.api.system import require_server_restart
+from ayon_server.events import EventStream
 from ayon_server.exceptions import AyonException, ForbiddenException, NotFoundException
 
 # from ayon_server.lib.postgres import Postgres
@@ -15,7 +16,7 @@ from .router import router
 
 
 async def delete_addon_directory(addon_name: str, addon_version: str | None = None):
-    """Delete an addon or addon version"""
+    """Delete an addon or addon version from the disk"""
     library = AddonLibrary.getinstance()
     addon_definition = library.get(addon_name)
     if addon_definition is None:
@@ -36,7 +37,6 @@ async def delete_addon_directory(addon_name: str, addon_version: str | None = No
             raise AyonException(
                 f"Failed to delete {addon_name} {addon_version} directory: {e}"
             )
-        library.unload_addon(addon_name, addon_version, {"error": "Addon deleted"})
 
     is_empty = not os.listdir(addon_dir)
 
@@ -45,14 +45,30 @@ async def delete_addon_directory(addon_name: str, addon_version: str | None = No
             await aioshutil.rmtree(addon_dir)  # type: ignore[call-arg]
         except Exception as e:
             raise AyonException(f"Failed to delete {addon_name} directory: {e}")
-        library.data.pop(addon_name, None)
-    await library.clear_addon_list_cache()
-    await require_server_restart(None, "Restart the server to apply the addon changes.")
+
+
+async def unload_deleted_addon(
+    request: Request, addon_name: str, addon_version: str | None = None
+) -> None:
+    """Unload the deleted addon here at once, and on every replica by an event.
+
+    No restart is needed: see lifespan.unload_removed_addon_versions.
+    """
+    if not await unload_removed_addon_versions(request.app):
+        return  # nothing was deleted
+    what = f"{addon_name} {addon_version}" if addon_version else addon_name
+    await EventStream.dispatch(
+        "addon.hot_unload",
+        description=f"Unloading addon {what}",
+        summary={"name": addon_name, "version": addon_version},
+        finished=False,  # replicas finish it (lifespan.confirm_hot_unload)
+    )
 
 
 @router.delete("/{addon_name}")
 async def delete_addon(
     user: CurrentUser,
+    request: Request,
     addon_name: str,
     purge: Annotated[bool, Query(title="Purge all data related to the addon")] = False,
 ) -> EmptyResponse:
@@ -61,7 +77,10 @@ async def delete_addon(
     if not user.is_admin:
         raise ForbiddenException("Only admins can delete addons")
 
-    await delete_addon_directory(addon_name)
+    try:
+        await delete_addon_directory(addon_name)
+    finally:  # also what was deleted before a failure
+        await unload_deleted_addon(request, addon_name)
 
     if purge:
         # TODO: implement purge
@@ -73,6 +92,7 @@ async def delete_addon(
 @router.delete("/{addon_name}/{addon_version}")
 async def delete_addon_version(
     user: CurrentUser,
+    request: Request,
     addon_name: str,
     addon_version: str,
     purge: Annotated[bool, Query(title="Purge all data related to the addon")] = False,
@@ -82,7 +102,10 @@ async def delete_addon_version(
     if not user.is_admin:
         raise ForbiddenException("Only admins can delete addons")
 
-    await delete_addon_directory(addon_name, addon_version)
+    try:
+        await delete_addon_directory(addon_name, addon_version)
+    finally:  # also what was deleted before a failure
+        await unload_deleted_addon(request, addon_name, addon_version)
 
     if purge:
         pass

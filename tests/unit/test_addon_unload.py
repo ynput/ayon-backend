@@ -1,0 +1,255 @@
+"""Unloading deleted addon versions without a restart (hot-unload)."""
+
+import functools
+import shutil
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from ayon_server import installer
+from ayon_server.addons.library import AddonLibrary
+from ayon_server.api import lifespan
+from ayon_server.background import replica_heartbeat
+from ayon_server.events import EventStream
+from ayon_server.helpers.replicas import ReplicaInfo, ServerReplicas
+from ayon_server.installer.addons import AddonZipInfo
+
+pytestmark = pytest.mark.anyio
+
+SERVER = """
+from ayon_server.addons import BaseServerAddon
+from ayon_server.events import EventStream
+
+
+async def module_handler(event):
+    pass
+
+
+class Addon(BaseServerAddon):
+    def initialize(self):
+        self.add_endpoint("hello", self.hello, method="GET")
+
+    async def hello(self):
+        return {{"version": self.version}}
+
+    async def on_event(self, event):
+        pass
+
+    def setup(self):
+        EventStream.subscribe("entity.folder.created", self.on_event)
+        EventStream.subscribe("entity.task.created", module_handler, all_nodes=True)
+"""
+
+
+def make_addon(root: Path, name: str, version: str) -> None:
+    vdir = root / name / version
+    (vdir / "server").mkdir(parents=True)
+    (vdir / "package.py").write_text(f"name = {name!r}\nversion = {version!r}\n")
+    (vdir / "server" / "__init__.py").write_text(SERVER.format())
+
+
+@pytest.fixture
+def addons_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.setattr(AddonLibrary, "get_addons_dir", lambda self: str(tmp_path))
+    monkeypatch.setattr(AddonLibrary, "_instance", None)
+    monkeypatch.setattr(EventStream, "local_hooks", {})
+    monkeypatch.setattr(EventStream, "global_hooks", {})
+
+    async def no_redis() -> None:
+        AddonLibrary.clear_active_versions_cache()
+
+    async def require_server_restart(_user, message: str) -> None:
+        raise AssertionError(f"Unexpected restart: {message}")
+
+    monkeypatch.setattr(AddonLibrary, "clear_addon_list_cache", no_redis)
+    monkeypatch.setattr(lifespan, "require_server_restart", require_server_restart)
+    make_addon(tmp_path, "foo", "1.0.0")
+    make_addon(tmp_path, "foo", "1.1.0")
+    make_addon(tmp_path, "bar", "2.0.0")
+    yield tmp_path
+
+
+@pytest.fixture
+async def app(addons_dir: Path) -> FastAPI:
+    app = FastAPI()
+    for _, definition in AddonLibrary.items():
+        for addon in definition.versions.values():
+            addon.setup()
+    lifespan.init_addon_endpoints(app)
+    return app
+
+
+def hook_count() -> int:
+    return sum(
+        len(mapping)
+        for hooks in (EventStream.local_hooks, EventStream.global_hooks)
+        for mapping in hooks.values()
+    )
+
+
+unload = lifespan.unload_removed_addon_versions
+
+
+async def test_nothing_deleted(addons_dir: Path, app: FastAPI) -> None:
+    routes = len(app.router.routes)
+    assert await unload(app) == []
+    assert len(app.router.routes) == routes
+    assert hook_count() == 6
+
+
+async def test_unload_version(addons_dir: Path, app: FastAPI) -> None:
+    shutil.rmtree(addons_dir / "foo" / "1.0.0")
+    removed = await unload(app)
+
+    assert [(a.name, a.version) for a in removed] == [("foo", "1.0.0")]
+    assert list(AddonLibrary.getinstance()["foo"].versions) == ["1.1.0"]
+    client = TestClient(app)
+    assert client.get("/api/addons/foo/1.0.0/hello").status_code == 404
+    assert client.get("/api/addons/foo/1.1.0/hello").json() == {"version": "1.1.0"}
+    assert client.get("/api/addons/bar/2.0.0/hello").json() == {"version": "2.0.0"}
+    # both hooks of 1.0.0 are gone, those of 1.1.0 and bar stay
+    assert hook_count() == 4
+
+    assert await unload(app) == []  # idempotent
+
+
+async def test_unload_whole_addon(addons_dir: Path, app: FastAPI) -> None:
+    shutil.rmtree(addons_dir / "foo")
+    removed = await unload(app)
+
+    assert sorted(a.version for a in removed) == ["1.0.0", "1.1.0"]
+    assert "foo" not in AddonLibrary.getinstance()
+    assert "bar" in AddonLibrary.getinstance()
+    client = TestClient(app)
+    for version in ("1.0.0", "1.1.0"):
+        assert client.get(f"/api/addons/foo/{version}/hello").status_code == 404
+    assert hook_count() == 2
+
+
+async def test_openapi_rebuilt(addons_dir: Path, app: FastAPI) -> None:
+    app.openapi()
+    shutil.rmtree(addons_dir / "bar")
+    await unload(app)
+    assert app.openapi_schema is None
+
+
+async def test_partial_handler_unsubscribed(addons_dir: Path, app: FastAPI) -> None:
+    addon = AddonLibrary.addon("bar", "2.0.0")
+    EventStream.subscribe("x", functools.partial(addon.on_event))  # type: ignore
+    shutil.rmtree(addons_dir / "bar")
+    await unload(app)
+    assert "x" not in EventStream.local_hooks
+
+
+async def test_broken_record_dropped(addons_dir: Path, app: FastAPI) -> None:
+    (addons_dir / "foo" / "1.2.0").mkdir()
+    AddonLibrary.unload_addon("foo", "1.2.0", reason={"error": "boom"})
+    AddonLibrary.unload_addon("foo", "1.3.0", reason={"error": "gone"})
+    await unload(app)
+    assert AddonLibrary.is_broken("foo", "1.2.0")  # still on disk
+    assert not AddonLibrary.is_broken("foo", "1.3.0")
+
+
+async def test_heartbeat_after_unload(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.rmtree(addons_dir / "foo" / "1.0.0")
+    await unload(app)
+    monkeypatch.setattr(replica_heartbeat, "is_ready", lambda: True)
+    info = replica_heartbeat.ReplicaHeartbeat().get_info()
+    assert info.addons == {"bar": ["2.0.0"], "foo": ["1.1.0"]}
+    assert info.broken == {}
+
+
+async def test_reinstall_needs_restart(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deleted version's modules are still imported: no hot load"""
+    dispatched: list[str] = []
+
+    async def dispatch(topic: str, **kwargs: Any) -> str:
+        dispatched.append(topic)
+        return "id"
+
+    shutil.rmtree(addons_dir / "foo" / "1.0.0")
+    await unload(app)
+    make_addon(addons_dir, "foo", "1.0.0")
+
+    monkeypatch.setattr(installer.EventStream, "dispatch", dispatch)
+    monkeypatch.setattr(installer, "get_addons_dir", lambda: str(addons_dir))
+    worker = installer.BackgroundInstaller()
+    await worker.activate_addon(AddonZipInfo(name="foo", version="1.0.0"), False)
+    assert dispatched == []
+    assert worker.restart_needed
+
+
+async def test_failure_requires_restart(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restarts: list[str] = []
+
+    async def require_server_restart(_user, message: str) -> None:
+        restarts.append(message)
+
+    def boom(addon) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(lifespan, "require_server_restart", require_server_restart)
+    monkeypatch.setattr(lifespan, "unsubscribe_addon_hooks", boom)
+    shutil.rmtree(addons_dir / "bar")
+    await unload(app)
+    assert len(restarts) == 1
+
+
+def replica(ready: bool = True, addons: dict[str, list[str]] | None = None):
+    return ReplicaInfo(
+        id="x", hostname="h", version="1", boot_time=0, ready=ready, addons=addons or {}
+    )
+
+
+def test_unloaded_everywhere() -> None:
+    a = replica(addons={"core": ["1.0"]})
+    b = replica(addons={"core": ["1.0", "1.1"]})
+    starting = replica(ready=False, addons={"core": ["1.1"]})
+    assert ServerReplicas.unloaded_everywhere([a, starting], "core", "1.1")
+    assert not ServerReplicas.unloaded_everywhere([a, b], "core", "1.1")
+    assert not ServerReplicas.unloaded_everywhere([a], "core")
+    assert ServerReplicas.unloaded_everywhere([replica()], "core")
+    assert not ServerReplicas.unloaded_everywhere([starting], "core", "1.1")
+
+
+async def test_delete_endpoint(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from api.addons import delete_addon
+
+    dispatched: list[tuple[str, dict[str, Any]]] = []
+
+    async def dispatch(topic: str, **kwargs: Any) -> str:
+        dispatched.append((topic, kwargs["summary"]))
+        return "id"
+
+    monkeypatch.setattr(delete_addon.EventStream, "dispatch", dispatch)
+    admin: Any = SimpleNamespace(is_admin=True)
+    request: Any = SimpleNamespace(app=app)
+
+    await delete_addon.delete_addon_version(admin, request, "foo", "1.0.0")
+    assert not (addons_dir / "foo" / "1.0.0").exists()
+    assert list(AddonLibrary.getinstance()["foo"].versions) == ["1.1.0"]
+    assert dispatched == [("addon.hot_unload", {"name": "foo", "version": "1.0.0"})]
+
+    await delete_addon.delete_addon(admin, request, "bar")
+    assert "bar" not in AddonLibrary.getinstance()
+    assert dispatched[-1] == ("addon.hot_unload", {"name": "bar", "version": None})
+
+    # the last version takes the addon directory with it
+    await delete_addon.delete_addon_version(admin, request, "foo", "1.1.0")
+    assert not (addons_dir / "foo").exists()
+    assert "foo" not in AddonLibrary.getinstance()
+    assert TestClient(app).get("/api/addons/foo/1.1.0/hello").status_code == 404

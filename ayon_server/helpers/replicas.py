@@ -75,6 +75,18 @@ class ServerReplicas:
         return bool(ready) and all(version in r.addons.get(name, []) for r in ready)
 
     @staticmethod
+    def unloaded_everywhere(
+        replicas: list[ReplicaInfo], name: str, version: str | None = None
+    ) -> bool:
+        """No ready replica has the addon version (any version if None) loaded"""
+        ready = [r for r in replicas if r.ready]
+        if not ready:
+            return False  # nobody confirmed
+        if version is None:
+            return all(name not in r.addons for r in ready)
+        return all(version not in r.addons.get(name, []) for r in ready)
+
+    @staticmethod
     def broken_on(replicas: list[ReplicaInfo], name: str, version: str) -> str | None:
         """Error of the first replica that failed to load the version"""
         for r in replicas:
