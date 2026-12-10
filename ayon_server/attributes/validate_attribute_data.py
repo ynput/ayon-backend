@@ -10,6 +10,44 @@ from ayon_server.entities.models.generator import (
 )
 from ayon_server.exceptions import BadRequestException
 from ayon_server.logging import log_traceback
+from ayon_server.types import AttributeType
+from ayon_server.utils import camelize
+
+LIMITS = (
+    "gt",
+    "ge",
+    "lt",
+    "le",
+    "min_length",
+    "max_length",
+    "min_items",
+    "max_items",
+    "regex",
+)
+
+# Limits that Pydantic can apply to values of each attribute type. Other limits
+# can be constructed, but validation of every value then fails (TypeError),
+# or, in the case of regex on numbers, turns the values into strings.
+AVAILABLE_CONSTRAINTS: dict[AttributeType, set[str]] = {
+    "string": {"min_length", "max_length", "min_items", "max_items", "regex"},
+    "integer": {"gt", "ge", "lt", "le"},
+    "float": {"gt", "ge", "lt", "le"},
+    "boolean": {"gt", "ge", "lt", "le"},
+    "datetime": {"gt", "ge", "lt", "le"},
+    "list_of_strings": {"min_length", "max_length", "min_items", "max_items"},
+    "list_of_integers": {"min_length", "max_length", "min_items", "max_items"},
+    "list_of_any": {"min_length", "max_length", "min_items", "max_items"},
+    "list_of_submodels": {"min_length", "max_length", "min_items", "max_items"},
+    "dict": {"min_length", "max_length", "min_items", "max_items"},
+}
+
+
+def get_invalid_limits(fdef: AttributeData) -> list[str]:
+    """Return the limits of the attribute, which do not fit its type."""
+    allowed = AVAILABLE_CONSTRAINTS[fdef.type]
+    return [
+        k for k in LIMITS if k not in allowed and getattr(fdef, k) not in (None, "")
+    ]
 
 
 def validate_attribute_data(name: str, fdef: AttributeData) -> None:
@@ -32,6 +70,12 @@ def validate_attribute_data(name: str, fdef: AttributeData) -> None:
 
     if not name.isidentifier():
         raise BadRequestException(f"Attribute name '{name}' is not a valid identifier.")
+
+    if invalid := get_invalid_limits(fdef):
+        raise BadRequestException(
+            f"Attribute '{name}' of type '{fdef.type}' cannot use "
+            f"{', '.join(camelize(k) for k in invalid)}."
+        )
 
     definition = FieldDefinition(name=name, **fdef.model_dump())
     ftype, field = attribute_field(definition)
