@@ -56,48 +56,30 @@ def project(api: httpx.Client) -> Iterator[tuple[TempProject, list[str], list[st
         yield project, folder_order, task_order
 
 
-def query(graphql: GraphQL, project_name: str, entities: str, sort_by: str) -> list:
-    """Return the folder types of the entities in the order they are listed."""
-    if entities == "folders":
-        node = "folderType"
-    elif entities == "products":
-        node = "id folderId"
-    else:
-        node = "id product { folderId }"
-    data = graphql(
-        f'{{ project(name: "{project_name}") {{ '
-        f'{entities}(sortBy: "{sort_by}") {{ edges {{ node {{ {node} }} }} }} }} }}'
-    )
-    nodes = [edge["node"] for edge in data["project"][entities]["edges"]]
-    if entities == "folders":
-        return [n["folderType"] for n in nodes]
-
-    folders = graphql(
-        f'{{ project(name: "{project_name}") {{ '
-        "folders { edges { node { id folderType } } } } }"
-    )
-    folder_types = {
-        e["node"]["id"]: e["node"]["folderType"]
-        for e in folders["project"]["folders"]["edges"]
-    }
-    if entities == "products":
-        return [folder_types[n["folderId"]] for n in nodes]
-    return [folder_types[n["product"]["folderId"]] for n in nodes]
+# Where each entity's folder type and task type are read from
+FOLDER_TYPE = {
+    "folders": "folderType",
+    "products": "folder { folderType }",
+    "versions": "product { folder { folderType } }",
+}
+TASK_TYPE = {"tasks": "taskType", "versions": "task { taskType }"}
 
 
-def query_task_types(
-    graphql: GraphQL, project_name: str, entities: str, sort_by: str
+def query(
+    graphql: GraphQL, project_name: str, entities: str, sort_by: str, field: str
 ) -> list:
-    """Return the task types of the entities in the order they are listed."""
-    node = "taskType" if entities == "tasks" else "task { taskType }"
+    """Return the (nested) field of the entities in the order they are listed."""
     data = graphql(
         f'{{ project(name: "{project_name}") {{ '
-        f'{entities}(sortBy: "{sort_by}") {{ edges {{ node {{ {node} }} }} }} }} }}'
+        f'{entities}(sortBy: "{sort_by}") {{ edges {{ node {{ {field} }} }} }} }} }}'
     )
-    nodes = [edge["node"] for edge in data["project"][entities]["edges"]]
-    if entities == "tasks":
-        return [n["taskType"] for n in nodes]
-    return [n["task"]["taskType"] for n in nodes]
+    values = []
+    for edge in data["project"][entities]["edges"]:
+        value = edge["node"]
+        while isinstance(value, dict):
+            (value,) = value.values()
+        values.append(value)
+    return values
 
 
 @pytest.mark.parametrize("entities", ["folders", "products", "versions"])
@@ -106,7 +88,8 @@ def test_sort_by_folder_type(graphql: GraphQL, project, entities, descending):
     temp_project, folder_order, _ = project
     sort_by = "-folderType" if descending else "folderType"
     expected = folder_order[::-1] if descending else folder_order
-    assert query(graphql, temp_project.name, entities, sort_by) == expected
+    field = FOLDER_TYPE[entities]
+    assert query(graphql, temp_project.name, entities, sort_by, field) == expected
 
 
 @pytest.mark.parametrize("entities", ["tasks", "versions"])
@@ -115,4 +98,5 @@ def test_sort_by_task_type(graphql: GraphQL, project, entities, descending):
     temp_project, _, task_order = project
     sort_by = "-taskType" if descending else "taskType"
     expected = task_order[::-1] if descending else task_order
-    assert query_task_types(graphql, temp_project.name, entities, sort_by) == expected
+    field = TASK_TYPE[entities]
+    assert query(graphql, temp_project.name, entities, sort_by, field) == expected
