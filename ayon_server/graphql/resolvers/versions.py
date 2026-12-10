@@ -49,6 +49,7 @@ from .common import (
     EntityVisibility,
     build_search_conditions,
     build_text_search,
+    latest_comments_sql,
 )
 from .featured_versions import (
     done_statuses_cte,
@@ -155,29 +156,8 @@ def available_joins(project_name: str) -> dict[str, str]:
         # rescanning the whole aggregated comment set per output row.
         "comments": f"""
             LEFT JOIN LATERAL (
-                SELECT json_agg(
-                    json_build_object(
-                        'activity_id', activity_id,
-                        'body', body,
-                        'author', author,
-                        'created_at', created_at
-                    )
-                    ORDER BY created_at DESC
-                ) AS comments
-                FROM (
-                    SELECT
-                        activity_id,
-                        body,
-                        activity_data->>'author' AS author,
-                        created_at
-                    FROM project_{project_name}.activity_feed
-                    WHERE activity_type = 'comment'
-                    AND entity_type = 'version'
-                    AND reference_type = 'origin'
-                    AND entity_id = versions.id
-                    ORDER BY created_at DESC
-                    LIMIT 5
-                ) x
+                SELECT {latest_comments_sql(project_name, "version", "versions.id")}
+                AS comments
             ) comments ON true
             """,
         # A correlated LATERAL probe (indexed on activity_references.entity_id)
