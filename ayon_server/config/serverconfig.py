@@ -1,4 +1,7 @@
+import ipaddress
 from typing import Annotated, Any
+
+from pydantic import field_validator
 
 from ayon_server.enum.enum_item import EnumItem
 from ayon_server.lib.postgres import Postgres
@@ -68,6 +71,48 @@ class AuthenticationModel(BaseSettingsModel):
             "from the login page.",
         ),
     ] = False
+
+    check_session_ip: Annotated[
+        bool,
+        SettingsField(
+            title="Check Session IP",
+            description="End a login session when the client IP address "
+            "changes. This stops a stolen access token from being used "
+            "from another network. Private addresses are never checked.",
+            default_factory=lambda: not ayonconfig.disable_check_session_ip,
+        ),
+    ]
+
+    session_ip_allowed_ranges: Annotated[
+        list[str],
+        SettingsField(
+            title="Allowed Session IP Ranges",
+            description="IP ranges in CIDR notation, for example "
+            "198.51.100.0/24. A session stays valid when the client IP "
+            "changes to another address in the same range. Use it when "
+            "workstations get a new public IP regularly.",
+            default_factory=lambda: [
+                r.strip()
+                for r in (ayonconfig.session_ip_allowed_ranges or "").split(",")
+                if r.strip()
+            ],
+        ),
+    ]
+
+    @field_validator("session_ip_allowed_ranges")
+    @classmethod
+    def validate_session_ip_allowed_ranges(cls, value: list[str]) -> list[str]:
+        result = []
+        for item in value:
+            item = item.strip()
+            if not item:
+                continue
+            try:
+                ipaddress.ip_network(item, strict=False)
+            except ValueError as e:
+                raise ValueError(f"Invalid IP range: {item}") from e
+            result.append(item)
+        return result
 
     # TODO: For future use
     # users_can_change_email: Annotated[
@@ -202,6 +247,15 @@ async def get_server_config_overrides() -> dict[str, Any]:
     if data is None:
         return await build_server_config_cache()
     return data
+
+
+async def get_authentication_config() -> AuthenticationModel:
+    """Return the authentication section of the server configuration.
+
+    Cheaper than get_server_config, so it can run on every request.
+    """
+    data = await get_server_config_overrides()
+    return AuthenticationModel(**(data.get("authentication") or {}))
 
 
 async def get_server_config() -> ServerConfigModel:

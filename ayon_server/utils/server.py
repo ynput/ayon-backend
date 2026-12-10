@@ -1,5 +1,6 @@
 import contextlib
 import ipaddress
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 from fastapi import Request
@@ -21,20 +22,15 @@ def is_internal_ip(ip: str) -> bool:
     return False
 
 
-def parse_ip_ranges(value: str | None) -> list[IPNetwork]:
-    """Parse a comma separated list of CIDR ranges
+def parse_ip_ranges(items: Iterable[str]) -> list[IPNetwork]:
+    """Parse IP ranges in CIDR notation, skipping invalid entries
 
-    Invalid entries are skipped. The server config rejects them at startup.
+    The server configuration rejects invalid entries when it is saved.
     """
     ranges: list[IPNetwork] = []
-    for item in (value or "").split(","):
-        item = item.strip()
-        if not item:
-            continue
-        try:
-            ranges.append(ipaddress.ip_network(item, strict=False))
-        except ValueError:
-            continue
+    for item in items:
+        with contextlib.suppress(ValueError):
+            ranges.append(ipaddress.ip_network(item.strip(), strict=False))
     return ranges
 
 

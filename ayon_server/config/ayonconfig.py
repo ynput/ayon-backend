@@ -149,15 +149,16 @@ class AyonConfig(BaseModel):
 
     disable_check_session_ip: bool = Field(
         default=False,
-        description="Skip checking session IP match real IP",
+        description="Default for 'Check Session IP' in the server "
+        "configuration (disabled when true). The server configuration wins.",
     )
 
     session_ip_allowed_ranges: str | None = Field(
         default=None,
-        description="Comma separated IP ranges in CIDR notation, "
-        "for example '198.51.100.0/24,2001:db8::/32'. A session stays valid "
-        "when the client IP changes within one of these ranges. "
-        "Outside them, an IP change still ends the session.",
+        description="Default for 'Allowed Session IP Ranges' in the "
+        "server configuration: comma separated IP ranges in CIDR notation, "
+        "for example '198.51.100.0/24,2001:db8::/32'. "
+        "The server configuration wins.",
         examples=["198.51.100.0/24"],
     )
 

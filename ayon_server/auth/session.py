@@ -202,10 +202,17 @@ class Session:
                 session.last_used = time.time()
                 await cls.store(session)
             else:
-                if not ayonconfig.disable_check_session_ip:
+                # Imported here: serverconfig imports entities, which import
+                # this module (circular import at module level)
+                from ayon_server.config.serverconfig import (
+                    get_authentication_config,
+                )
+
+                auth_config = await get_authentication_config()
+                if auth_config.check_session_ip:
                     real_ip = get_real_ip_from_request(request)
                     allowed_ranges = parse_ip_ranges(
-                        ayonconfig.session_ip_allowed_ranges
+                        auth_config.session_ip_allowed_ranges
                     )
                     if not is_internal_ip(real_ip):
                         if session.client_info.ip != real_ip and not (
