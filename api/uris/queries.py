@@ -84,7 +84,7 @@ async def version_uris(project_name: str, ids: list[str]) -> list[tuple[str, str
         id = row["id"].replace("-", "")
         path = row["path"]
         version = row["version"]
-        version_name = f"v{version:03d}"
+        version_name = "hero" if version < 0 else f"v{version:03d}"
         uri = f"ayon+entity://{project_name}/{path}?"
         uri += f"product={row['product']}&version={version_name}"
         result.append((id, uri))
@@ -107,7 +107,7 @@ async def representation_uris(
         id = row["id"].replace("-", "")
         path = row["path"]
         version = row["version"]
-        version_name = f"v{version:03d}"
+        version_name = "hero" if version < 0 else f"v{version:03d}"
         uri = f"ayon+entity://{project_name}/{path}"
         uri += f"?product={row['product']}"
         uri += f"&version={version_name}"

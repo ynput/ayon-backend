@@ -48,6 +48,7 @@ from .common import (
     EntityVisibility,
     build_search_conditions,
     build_text_search,
+    latest_comments_sql,
 )
 from .field_stats import (
     MetricTargetInput,
@@ -55,7 +56,11 @@ from .field_stats import (
     generate_specific_stats_columns,
     generate_stats_columns,
 )
-from .sorting import get_attrib_sort_case, get_status_sort_case
+from .sorting import (
+    get_attrib_sort_case,
+    get_folder_types_sort_case,
+    get_status_sort_case,
+)
 
 SORT_OPTIONS = {
     "name": "products.name",
@@ -340,6 +345,13 @@ async def get_products(
                 OFFSET 0
             ) AS has_reviewables
         """
+        version_cols = has_reviewables_col
+
+        if fields.any_endswith("latestComments"):
+            # Cast to text: to_jsonb would nest it as an array, and the
+            # version node expects the JSON string other resolvers return
+            comments = latest_comments_sql(project_name, "version", "v.id")
+            version_cols += f",\n{comments}::text AS latest_comments"
 
         if "hero" in req_order:
             sql_columns.append(
@@ -349,7 +361,7 @@ async def get_products(
                         SELECT
                             v.*,
                             hv.id AS hero_version_id,
-                            {has_reviewables_col}
+                            {version_cols}
                         FROM project_{project_name}.versions AS hv
                         JOIN project_{project_name}.versions AS v
                         ON v.product_id = hv.product_id
@@ -368,7 +380,7 @@ async def get_products(
                 f"""
                 (
                     SELECT to_jsonb(x.*) FROM (
-                        SELECT v.*, {has_reviewables_col}
+                        SELECT v.*, {version_cols}
                         FROM project_{project_name}.versions AS v
                         WHERE v.product_id = products.id
                         AND v.version >= 0
@@ -388,7 +400,7 @@ async def get_products(
                 f"""
                 (
                     SELECT to_jsonb(x.*) FROM (
-                        SELECT v.*, {has_reviewables_col}
+                        SELECT v.*, {version_cols}
                         FROM project_{project_name}.versions AS v
                         WHERE v.product_id = products.id
                         AND v.version >= 0
@@ -664,6 +676,9 @@ async def get_products(
         if sort_key == "status":
             status_type_case = get_status_sort_case(project, "products.status")
             columns.append(status_type_case)
+
+        elif sort_key == "folderType":
+            columns.append(get_folder_types_sort_case(project))
 
         elif sort_key == "path":
             columns.extend(["folder_ex.path", "products.name"])

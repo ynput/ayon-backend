@@ -75,7 +75,9 @@ def featured_version_joins(
             ) ldv ON true
             """,
         # The version the product's hero points to, on every row
-        # of the product (not only on that version's row)
+        # of the product (not only on that version's row). Inactive
+        # versions can share its number: the newest one wins, as in
+        # the products resolver.
         "hp": f"""
             LEFT JOIN LATERAL (
                 SELECT v.id
@@ -86,6 +88,7 @@ def featured_version_joins(
                 WHERE h.product_id = {product_id}
                 AND h.version < 0
                 {candidate("v")}
+                ORDER BY v.creation_order DESC
                 LIMIT 1
             ) hp ON true
             """,
