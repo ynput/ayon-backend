@@ -48,6 +48,7 @@ from .common import (
     EntityVisibility,
     build_search_conditions,
     build_text_search,
+    latest_comments_sql,
 )
 from .field_stats import (
     MetricTargetInput,
@@ -345,33 +346,8 @@ async def get_products(
         if fields.any_endswith("latestComments"):
             # Cast to text: to_jsonb would nest it as an array, and the
             # version node expects the JSON string other resolvers return
-            version_cols += f""",
-            (
-                SELECT json_agg(
-                    json_build_object(
-                        'activity_id', activity_id,
-                        'body', body,
-                        'author', author,
-                        'created_at', created_at
-                    )
-                    ORDER BY created_at DESC
-                )
-                FROM (
-                    SELECT
-                        activity_id,
-                        body,
-                        activity_data->>'author' AS author,
-                        created_at
-                    FROM project_{project_name}.activity_feed
-                    WHERE activity_type = 'comment'
-                    AND entity_type = 'version'
-                    AND reference_type = 'origin'
-                    AND entity_id = v.id
-                    ORDER BY created_at DESC
-                    LIMIT 5
-                ) c
-            )::text AS latest_comments
-            """
+            comments = latest_comments_sql(project_name, "version", "v.id")
+            version_cols += f",\n{comments}::text AS latest_comments"
 
         if "hero" in req_order:
             sql_columns.append(
