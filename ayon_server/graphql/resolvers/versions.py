@@ -132,17 +132,6 @@ def _filter_active_conditions(fq: QueryFilter) -> list[QueryCondition]:
     return result
 
 
-def _filter_candidate_condition(condition: QueryCondition) -> CandidateCondition:
-    """The condition of the filter applied to a candidate version."""
-
-    def build(alias: str) -> str:
-        return build_condition(
-            condition, column_whitelist=["active"], table_prefix=alias
-        )
-
-    return build
-
-
 def active_candidate_condition(
     ids: list[str] | None,
     visibility: EntityVisibility,
@@ -177,8 +166,13 @@ def active_candidate_condition(
 
     if filter:
         fq = QueryFilter(**json.loads(filter))
-        for condition in _filter_active_conditions(fq):
-            conditions.append(_filter_candidate_condition(condition))
+        if active_conditions := _filter_active_conditions(fq):
+            conditions.append(
+                lambda alias: " AND ".join(
+                    build_condition(c, column_whitelist=["active"], table_prefix=alias)
+                    for c in active_conditions
+                )
+            )
 
     if not conditions:
         return None
