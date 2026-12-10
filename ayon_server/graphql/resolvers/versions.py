@@ -651,8 +651,10 @@ async def get_versions(
         sql_columns.extend(
             [
                 "hv.hero_version_id AS hero_version_id",
-                "lv IS NOT NULL AS is_latest",
-                "ldv IS NOT NULL AS is_latest_done",
+                # lv / ldv hold the id of the product's latest (done)
+                # version on every row of the product
+                "COALESCE(versions.id = lv.id, FALSE) AS is_latest",
+                "COALESCE(versions.id = ldv.id, FALSE) AS is_latest_done",
             ]
         )
 

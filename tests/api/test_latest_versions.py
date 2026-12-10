@@ -219,3 +219,45 @@ def test_latest_version_of_the_active_state(
     expected: dict[str, int],
 ) -> None:
     assert featured(graphql, temp_project.name, product_ids, arguments) == expected
+
+
+@pytest.mark.parametrize(
+    "arguments, latest, latest_done",
+    [
+        # All versions: the newest versions, active or not
+        (
+            "visibility: ALL",
+            {"newestInactive": 2, "doneInactive": 3},
+            {"doneInactive": 2},
+        ),
+        (
+            "visibility: VISIBLE",
+            {"newestInactive": 1, "doneInactive": 3},
+            {"doneInactive": 1},
+        ),
+        (
+            f"filter: {active_filter(True)}",
+            {"newestInactive": 1, "doneInactive": 3},
+            {"doneInactive": 1},
+        ),
+    ],
+)
+def test_is_latest_of_the_active_state(
+    graphql: GraphQL,
+    temp_project: TempProject,
+    product_ids: dict[str, str],
+    arguments: str,
+    latest: dict[str, int],
+    latest_done: dict[str, int],
+) -> None:
+    """Only the latest (done) version of each product is marked as such."""
+    products = {name: product_ids[name] for name in ("newestInactive", "doneInactive")}
+    versions = query_versions(
+        graphql, temp_project.name, products, arguments, "isLatest isLatestDone"
+    )
+    assert sorted(
+        (v["product"], v["version"]) for v in versions if v["isLatest"]
+    ) == sorted(latest.items())
+    assert sorted(
+        (v["product"], v["version"]) for v in versions if v["isLatestDone"]
+    ) == sorted(latest_done.items())
