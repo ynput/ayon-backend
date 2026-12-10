@@ -32,12 +32,13 @@ We don't show full hierarchy, so we don't need to resolve parents for folders.
 
 __all__ = ["get_parents_from_entity"]
 
+from ayon_server.activities.models import ActivityOrigin
 from ayon_server.entities import TaskEntity, VersionEntity
 from ayon_server.entities.core import ProjectLevelEntity
 from ayon_server.lib.postgres import Postgres
 
 
-async def get_parents_from_task(task: TaskEntity) -> list[dict[str, str]]:
+async def get_parents_from_task(task: TaskEntity) -> list[ActivityOrigin]:
     query = f"""
         SELECT id, name, label, folder_type as subtype
         FROM project_{task.project_name}.folders WHERE id = $1
@@ -57,7 +58,7 @@ async def get_parents_from_task(task: TaskEntity) -> list[dict[str, str]]:
     ]
 
 
-async def get_parents_from_version(version: VersionEntity) -> list[dict[str, str]]:
+async def get_parents_from_version(version: VersionEntity) -> list[ActivityOrigin]:
     query = f"""
         SELECT
             p.id as product_id,
@@ -94,7 +95,7 @@ async def get_parents_from_version(version: VersionEntity) -> list[dict[str, str
 
 async def get_parents_from_entity(
     entity: ProjectLevelEntity,
-) -> list[dict[str, str]]:
+) -> list[ActivityOrigin]:
     if isinstance(entity, TaskEntity):
         return await get_parents_from_task(entity)
     elif isinstance(entity, VersionEntity):

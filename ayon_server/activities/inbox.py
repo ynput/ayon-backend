@@ -26,7 +26,7 @@ __all__ = [
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import Any
 
 from ayon_server.activities.models import ActivityOrigin
 from ayon_server.events.eventstream import EventStream
@@ -93,12 +93,10 @@ class NotificationRoute:
 class NotificationRouting:
     """Lets an addon decide how the recipients of a new activity are notified.
 
-    The addon replaces `route` and sets `enabled` when it is installed, and puts
-    both back when it goes away. While `enabled` is False, AYON does not call
-    `route` and every recipient follows AYON's rule.
+    The addon replaces `route` when it is installed and puts the original back
+    when it goes away. While the original is in place, AYON does not call it and
+    every recipient follows AYON's rule.
     """
-
-    enabled: ClassVar[bool] = False
 
     @classmethod
     async def route(
@@ -115,11 +113,15 @@ class NotificationRouting:
         AYON: whether alice gets a system notification, and the whole message
         to bob.
 
-        Called once per activity, in the transaction that creates it, before its
-        references are stored: keep it to a query or two.
+        Called once per activity, before the activity and its references are
+        stored: keep it to a query or two.
         """
         _ = notification
         return {}
+
+
+# Routing is skipped (no savepoint) while this original is in place
+_AYON_ROUTE = NotificationRouting.__dict__["route"]
 
 
 async def route_notification(
@@ -131,7 +133,7 @@ async def route_notification(
     notifications or when the addon fails. A savepoint keeps a failed query of
     the addon from aborting the transaction that creates the activity.
     """
-    if not NotificationRouting.enabled:
+    if NotificationRouting.__dict__["route"] is _AYON_ROUTE:
         return {}
     try:
         async with Postgres.acquire() as conn, conn.transaction():

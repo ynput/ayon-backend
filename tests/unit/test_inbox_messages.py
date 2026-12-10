@@ -128,28 +128,21 @@ NOTIFICATION = ActivityNotification(
 
 def test_without_an_addon_nothing_is_decided_and_nothing_is_queried():
     acquire = MagicMock()
-    route = AsyncMock(return_value={"alice": NotificationRoute(important=True)})
-    with (
-        patch("ayon_server.lib.postgres.Postgres.acquire", acquire),
-        patch.object(NotificationRouting, "route", route),
-    ):
+    with patch("ayon_server.lib.postgres.Postgres.acquire", acquire):
         assert asyncio.run(route_notification(NOTIFICATION)) == {}
     acquire.assert_not_called()
-    route.assert_not_called()
 
 
 def test_an_addon_decides_and_a_failing_one_falls_back_to_ayons_rule():
     route = {"alice": NotificationRoute(important=True)}
     with (
         patch("ayon_server.lib.postgres.Postgres.acquire", fake_acquire),
-        patch.object(NotificationRouting, "enabled", True),
         patch.object(NotificationRouting, "route", AsyncMock(return_value=route)),
     ):
         assert asyncio.run(route_notification(NOTIFICATION)) == route
     failing = AsyncMock(side_effect=ValueError)
     with (
         patch("ayon_server.lib.postgres.Postgres.acquire", fake_acquire),
-        patch.object(NotificationRouting, "enabled", True),
         patch.object(NotificationRouting, "route", failing),
     ):
         assert asyncio.run(route_notification(NOTIFICATION)) == {}
