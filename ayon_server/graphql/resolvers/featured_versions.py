@@ -53,7 +53,9 @@ def featured_version_joins(project_name: str, version_alias: str) -> dict[str, s
             ) ldv ON true
             """,
         # The version the product's hero points to, on every row
-        # of the product (not only on that version's row)
+        # of the product (not only on that version's row). Inactive
+        # versions can share its number: the newest one wins, as in
+        # the products resolver.
         "hp": f"""
             LEFT JOIN LATERAL (
                 SELECT v.id
@@ -63,6 +65,7 @@ def featured_version_joins(project_name: str, version_alias: str) -> dict[str, s
                 AND v.version = ABS(h.version)
                 WHERE h.product_id = {product_id}
                 AND h.version < 0
+                ORDER BY v.creation_order DESC
                 LIMIT 1
             ) hp ON true
             """,
