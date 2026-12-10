@@ -79,13 +79,29 @@ async def set_watchers(
             )
             return
 
-    # Add new watchers
+    # Add new watchers. A user added by someone else is mentioned in the
+    # activity, as an assignee is, so it reaches their inbox. The inbox leaves
+    # out activities without an author, so a change without a user is silent.
+
+    added_by_others = [w for w in new_watchers if user_name and w != user_name]
+    name_tags: dict[str, str] = {w: f"[{w}](user:{w})" for w in added_by_others}
+    if added_by_others:
+        query = """
+            SELECT name, attrib->>'fullName' AS full_name
+            FROM public.users WHERE name = ANY($1)
+        """
+        async for row in Postgres.iterate(query, added_by_others):
+            if row["full_name"]:
+                name_tags[row["name"]] = f"[{row['full_name']}](user:{row['name']})"
 
     for watcher in new_watchers:
+        body = ""
+        if watcher in name_tags:
+            body = f"Added {name_tags[watcher]} as a watcher"
         await create_activity(
             entity=entity,
             activity_type="watch",
-            body="",
+            body=body,
             user_name=user_name,
             sender=sender,
             sender_type=sender_type,
