@@ -37,10 +37,23 @@ SEARCH_CTE = """
     FROM {schema}.entity_search s
     JOIN {schema}.hierarchy hi ON hi.id = s.folder_id
     LEFT JOIN {schema}.tasks t ON t.id = s.task_id
+    {joins}
     WHERE {conditions}
     {filters}
     {top}
 """
+
+# `rv.found` is set when the version has a reviewable, as `hasReviewables`
+# of the versions resolver. A join rather than EXISTS: as a filter, EXISTS
+# under OR becomes a hashed subplan over all reviewables of the project,
+# while the join is probed per hit, only until the limit is reached.
+REVIEWABLES_JOIN = """LEFT JOIN LATERAL (
+        SELECT 1 AS found FROM {schema}.activity_feed af
+        WHERE af.entity_type = 'version'
+        AND af.activity_type = 'reviewable'
+        AND af.entity_id = {version_id}
+        LIMIT 1
+    ) rv ON true"""
 
 # Entity links are resolved for the top hits only
 SEARCH_QUERY = """
@@ -52,6 +65,7 @@ SEARCH_QUERY = """
         h.task_id, t.name AS task_name, t.label AS task_label, t.task_type,
         h.product_id, p.name AS product_name, p.product_type,
         h.version_id, v.version,
+        rv.found IS NOT NULL AS has_reviewables,
         a.body, a.data->>'author' AS author, a.created_at
     FROM hits h
     JOIN {schema}.folders f ON f.id = h.folder_id
@@ -59,6 +73,7 @@ SEARCH_QUERY = """
     LEFT JOIN {schema}.products p ON p.id = h.product_id
     LEFT JOIN {schema}.versions v ON v.id = h.version_id
     LEFT JOIN {schema}.activities a ON a.id = h.activity_id
+    {reviewables_join}
     ORDER BY h.rank DESC, length(h.literals) NULLS LAST, h.updated_at DESC NULLS LAST
 """
 
@@ -236,6 +251,7 @@ async def build_search_cte(
     *,
     entity_types: list[str] | None = None,
     limit: int | None = 50,
+    reviewables_only: bool = False,
 ) -> str | None:
     """Return a query selecting the best search hits the user may see.
 
@@ -249,13 +265,15 @@ async def build_search_cte(
     Hits are limited to what the user can read (see `get_access_limits`),
     `user=None` searches without limits. Nothing in the internal folder
     matches. With `limit=None`, all hits are returned unordered
-    (to filter by them).
+    (to filter by them). `reviewables_only` leaves out versions
+    without reviewables and their comments, before the limit.
     """
     return await _build_search_cte(
         project_name,
         text,
         entity_types=entity_types,
         limit=limit,
+        reviewables_only=reviewables_only,
         **await get_access_limits(user, project_name),
     )
 
@@ -270,6 +288,7 @@ async def _build_search_cte(
     task_access: tuple[list[str], str | None] | None = None,
     comment_categories: list[str] | None = None,
     readable_attributes: list[str] | None = None,
+    reviewables_only: bool = False,
 ) -> str | None:
     """`build_search_cte` with explicit limits, None = no limit.
 
@@ -322,6 +341,11 @@ async def _build_search_cte(
             f" {assigned})"
         )
 
+    joins = []
+    if reviewables_only:
+        joins.append(REVIEWABLES_JOIN.format(schema=schema, version_id="s.version_id"))
+        filters.append("AND (s.version_id IS NULL OR rv.found IS NOT NULL)")
+
     if comment_categories is not None:
         filters.append(
             f"AND (s.activity_id IS NULL OR EXISTS (SELECT 1 FROM {schema}.activities a"
@@ -332,6 +356,7 @@ async def _build_search_cte(
     return SEARCH_CTE.format(
         schema=schema,
         score=f"GREATEST({', '.join(group_scores)})",
+        joins="\n    ".join(joins),
         # Parenthesized: the access filters below must apply to every group
         conditions=f"({' OR '.join(group_conditions)})",
         filters="\n    ".join(filters),
@@ -351,17 +376,30 @@ async def search(
     *,
     entity_types: list[str] | None = None,
     limit: int = 50,
+    reviewables_only: bool = False,
 ) -> list[dict[str, Any]]:
     """Return the best matches the user may see, with the entities they belong to.
 
     See `build_search_cte` for the arguments.
     """
     cte = await build_search_cte(
-        user, project_name, text, entity_types=entity_types, limit=limit
+        user,
+        project_name,
+        text,
+        entity_types=entity_types,
+        limit=limit,
+        reviewables_only=reviewables_only,
     )
     if not cte:
         return []
 
-    query = SEARCH_QUERY.format(search_cte=cte, schema=f"project_{project_name}")
+    schema = f"project_{project_name}"
+    query = SEARCH_QUERY.format(
+        search_cte=cte,
+        schema=schema,
+        reviewables_join=REVIEWABLES_JOIN.format(
+            schema=schema, version_id="h.version_id"
+        ),
+    )
     rows = await Postgres.fetch(query)
     return [dict(row) for row in rows]

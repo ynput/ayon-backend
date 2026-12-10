@@ -104,6 +104,7 @@ async def list_views(
                         owner=row["owner"],
                         default_open=False,
                         project=project,
+                        studio_scope=project is None,
                     )
                 except ForbiddenException as e:
                     access_level = e.extra.get("access_level", 0)
@@ -122,6 +123,7 @@ async def list_views(
                             owner=row["owner"],
                             default_open=False,
                             project=project,
+                            studio_scope=project is None,
                             ignore_manager=True,
                         )
                     except ForbiddenException:
@@ -280,6 +282,7 @@ async def get_view(
                     owner=row["owner"],
                     default_open=False,
                     project=project,
+                    studio_scope=project is None,
                 )
                 access_level = EntityAccessHelper.MANAGE
             except ForbiddenException as e:
@@ -400,6 +403,7 @@ async def update_view(
             owner=res["owner"],
             default_open=False,
             project=project,
+            studio_scope=project is None,
         )
 
         # Update the view with the new settings

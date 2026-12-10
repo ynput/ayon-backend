@@ -104,6 +104,17 @@ async def get_project_list(
     return list(reduced_project_list)
 
 
+async def project_schema_exists(project_name: str) -> bool:
+    """Return whether the database schema of the project exists.
+
+    Sweeps over the project list use it to tell a project deleted
+    after the list was read from a broken one.
+    """
+    query = "SELECT to_regnamespace($1) IS NOT NULL AS exists"
+    row = await Postgres.fetchrow(query, f"project_{project_name}")
+    return bool(row and row["exists"])
+
+
 async def get_project_info(
     project_name: str,
     *,

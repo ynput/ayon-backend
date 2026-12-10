@@ -1,6 +1,8 @@
 from ayon_server.entities import ProjectEntity
+from ayon_server.entities.project import clear_project_caches
 from ayon_server.events import EventStream
 from ayon_server.exceptions import BadRequestException
+from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
 from ayon_server.helpers.project_list import PROJECT_SCHEMAS_LOCK, build_project_list
 from ayon_server.lib.postgres import Postgres
 
@@ -94,7 +96,16 @@ async def rename_project(
 
         await _reassign_access_groups(old_name, new_name)
 
-    await build_project_list()
+    async def clear_caches() -> None:
+        # The caches are keyed by the project name: the old name must not keep
+        # the project (it is served again when a project gets that name),
+        # the new name may hold a project that had it before
+        for name in (old_name, new_name):
+            await clear_project_caches(name)
+            await invalidate_hierarchy_cache(name)
+
+    await Postgres.on_commit(clear_caches)
+    await Postgres.on_commit(build_project_list)
 
     await EventStream.dispatch(
         f"entity.{etype}.renamed",

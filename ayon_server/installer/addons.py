@@ -11,7 +11,6 @@ from typing import Any
 
 import aiofiles
 import httpx
-import semver
 import yaml
 from pydantic import BaseModel
 
@@ -20,6 +19,7 @@ from ayon_server.events import EventStream
 from ayon_server.exceptions import AyonException
 from ayon_server.helpers.download import shorten_url_string
 from ayon_server.logging import log_traceback, logger
+from ayon_server.utils.semver import is_compatible_version
 from ayon_server.version import __version__ as ayon_version
 
 
@@ -41,11 +41,10 @@ def get_addon_info_from_manifest(manifest_data: str) -> AddonZipInfo:
     manifest = json.loads(manifest_data)
     if not (manifest.get("addon_name") and manifest.get("addon_version")):
         raise UnsupportedAddonException("Addon name or version not found in manifest")
-    required_ayon_version = manifest.get("required_ayon_version", ">=1.0.0,<1.2.0")
     return AddonZipInfo(
         name=manifest.get("addon_name"),
         version=manifest.get("addon_version"),
-        ayon_version=required_ayon_version,
+        ayon_version=manifest.get("required_ayon_version"),
     )
 
 
@@ -63,8 +62,13 @@ def get_addon_info_from_package_py(manifest_data: str) -> AddonZipInfo:
     except Exception:
         log_traceback()
         raise UnsupportedAddonException("Error parsing package.py")
+    # addons declare the server requirement as `ayon_server_version`
+    requirement = namespace.get("ayon_server_version") or namespace.get("ayon_version")
     extracted_values = {
-        field: namespace.get(field) for field in ["name", "version", "ayon_version"]
+        "name": namespace.get("name"),
+        "version": namespace.get("version"),
+        # not a string: cannot be checked, ignored like an invalid requirement
+        "ayon_version": requirement if isinstance(requirement, str) else None,
     }
 
     # remove None values
@@ -88,7 +92,7 @@ def get_addon_info_from_package_yaml(manifest_data: str) -> AddonZipInfo:
         name=manifest["name"],
         version=manifest["version"],
         is_rez=True,
-        ayon_version=manifest.get("ayon_version", "1.0.3"),
+        ayon_version=manifest.get("ayon_version"),
     )
 
 
@@ -178,12 +182,18 @@ def get_addon_zip_info(path: str) -> AddonZipInfo:
     # If the addon has a required ayon version, check if it's supported
 
     if zip_info.ayon_version:
-        conditions = ayon_version.split(",")
-        for condition in conditions:
-            condition = condition.strip()
-            if not semver.Version.parse(ayon_version).match(condition):
+        try:
+            compatible = is_compatible_version(ayon_version, zip_info.ayon_version)
+        except ValueError:
+            logger.warning(
+                f"Addon {zip_info.name} {zip_info.version} has an invalid "
+                f"AYON server version requirement: {zip_info.ayon_version}"
+            )
+        else:
+            if not compatible:
                 raise UnsupportedAddonException(
-                    f"Ayon version {ayon_version} is not supported by this addon"
+                    f"Addon {zip_info.name} {zip_info.version} requires AYON "
+                    f"server {zip_info.ayon_version}, this server is {ayon_version}"
                 )
 
     zip_info.zip_path = path
