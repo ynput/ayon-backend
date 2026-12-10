@@ -154,6 +154,13 @@ class Redis:
         return value
 
     @classmethod
+    async def getdel(cls, namespace: str, key: str) -> Any:
+        """Get a value from Redis and delete it atomically."""
+        if not cls.connected:
+            await cls.connect()
+        return await cls.redis_pool.getdel(f"{cls.prefix}{namespace}-{key}")
+
+    @classmethod
     async def get_json(cls, namespace: str, key: str) -> Any:
         """Get a JSON-serialized value from Redis"""
         if not cls.connected:
