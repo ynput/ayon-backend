@@ -38,7 +38,7 @@ def populate_schema_defaults(
 
     def serialize(value: Any) -> Any:
         if isinstance(value, BaseSettingsModel):
-            return value.model_dump()
+            return value.model_dump(by_alias=True)
         if isinstance(value, list):
             return [serialize(item) for item in value]
         if isinstance(value, dict):
@@ -70,7 +70,7 @@ def populate_schema_defaults(
         for field_name, field in current_model.model_fields.items():
             default = get_field_default(field, next_stack)
             if default is not missing:
-                defaults[field_name] = default
+                defaults[field.alias or field_name] = default
         return defaults or missing
 
     def get_field_default(
@@ -99,13 +99,15 @@ def populate_schema_defaults(
             node = resolved
 
         for name, field in current_model.model_fields.items():
-            child_schema = node.get("properties", {}).get(name)
+            # schema properties are keyed by alias
+            child_schema = node.get("properties", {}).get(field.alias or name)
             if child_schema is None:
                 continue
 
             if "default" not in child_schema:
                 default = get_field_default(field)
-                if default is not missing:
+                # like the schema generator, don't expose None defaults
+                if default is not missing and default is not None:
                     child_schema["default"] = default
 
             child_model = get_child_model(field)
