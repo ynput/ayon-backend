@@ -314,6 +314,9 @@ async def index_entities(
     while True:
         async with Postgres.transaction():
             await Postgres.set_project_schema(project_name)
+            # A deleted project would fail the query, and Postgres logs every failure
+            if not (await Postgres.fetchrow("SELECT to_regclass('entity_search')"))[0]:
+                return total
             row = await Postgres.fetchrow(query, batch_size, entity_ids, timeout=600)
         total += row["indexed"]
         for dependent in row["dependents"]:
