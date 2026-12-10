@@ -37,6 +37,7 @@ SEARCH_CTE = """
     FROM {schema}.entity_search s
     JOIN {schema}.hierarchy hi ON hi.id = s.folder_id
     LEFT JOIN {schema}.tasks t ON t.id = s.task_id
+    {joins}
     WHERE {conditions}
     {filters}
     {top}
@@ -49,6 +50,17 @@ HAS_REVIEWABLES = """EXISTS (
     AND af.activity_type = 'reviewable'
     AND af.entity_id = {version_id}
 )"""
+
+# The same as a lateral join for filtering: an EXISTS under OR becomes
+# a hashed subplan over all reviewables of the project, the join is probed
+# per hit and only until the limit is reached
+REVIEWABLES_JOIN = """LEFT JOIN LATERAL (
+        SELECT 1 AS found FROM {schema}.activity_feed af
+        WHERE af.entity_type = 'version'
+        AND af.activity_type = 'reviewable'
+        AND af.entity_id = s.version_id
+        LIMIT 1
+    ) rv ON true"""
 
 # Entity links are resolved for the top hits only
 SEARCH_QUERY = """
@@ -335,11 +347,10 @@ async def _build_search_cte(
             f" {assigned})"
         )
 
+    joins = []
     if reviewables_only:
-        has_reviewables = HAS_REVIEWABLES.format(
-            schema=schema, version_id="s.version_id"
-        )
-        filters.append(f"AND (s.version_id IS NULL OR {has_reviewables})")
+        joins.append(REVIEWABLES_JOIN.format(schema=schema))
+        filters.append("AND (s.version_id IS NULL OR rv.found IS NOT NULL)")
 
     if comment_categories is not None:
         filters.append(
@@ -351,6 +362,7 @@ async def _build_search_cte(
     return SEARCH_CTE.format(
         schema=schema,
         score=f"GREATEST({', '.join(group_scores)})",
+        joins="\n    ".join(joins),
         # Parenthesized: the access filters below must apply to every group
         conditions=f"({' OR '.join(group_conditions)})",
         filters="\n    ".join(filters),
