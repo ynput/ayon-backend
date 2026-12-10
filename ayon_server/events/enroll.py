@@ -71,7 +71,7 @@ async def enroll_job(
             AND topic = $2
             {ignore_cond}
             AND (
-                status = 'finished'
+                status IN ('finished', 'aborted')
                 OR (status = 'failed' AND retries > $3)
             )
         ),
