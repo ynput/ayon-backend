@@ -489,6 +489,48 @@ def test_featured_versions(
     assert from_list == from_versions == {featured.versions[v] for v in expected}
 
 
+def test_featured_hero_picks_newest_duplicate(graphql: GraphQL, lists: ListFixture):
+    """An inactive v3 next to the active v3: hero takes the newer one everywhere.
+
+    The status change of the old v3 moves its row after the new one on disk:
+    without an explicit order the hero candidate picked it.
+    """
+    project = lists.project
+    product_id = project.create(
+        "product",
+        name="featured_hero_duplicate",
+        folderId=lists.folders["a"],
+        productType="render",
+    )
+    old_id = project.create("version", productId=product_id, version=3, active=False)
+    new_id_ = project.create("version", productId=product_id, version=3)
+    result = project.op(
+        "update", "version", old_id, data={"status": project.statuses[-1]}
+    )
+    assert result["success"], result
+    hero_id = project.create("version", productId=product_id, version=-3)
+    list_id = lists.create_list(
+        "version", [(new_id(), id, {}) for id in (old_id, new_id_, hero_id)]
+    )
+
+    data = graphql(
+        f'{{ project(name: "{project.name}") {{ '
+        f'products(ids: ["{product_id}"]) {{ edges {{ node {{ '
+        'featuredVersion(order: ["hero"]) { id } } } } '
+        f'entityList(id: "{list_id}") {{ '
+        'items(featuredOnly: ["hero"]) { edges { entityId } } } '
+        f'versions(productIds: ["{product_id}"], featuredOnly: ["hero"]) '
+        "{ edges { node { id } } } } }"
+    )
+    project_data = data["project"]
+    product = project_data["products"]["edges"][0]["node"]
+    assert product["featuredVersion"]["id"] == new_id_
+    from_list = [e["entityId"] for e in project_data["entityList"]["items"]["edges"]]
+    assert from_list == [new_id_]
+    from_versions = [e["node"]["id"] for e in project_data["versions"]["edges"]]
+    assert from_versions == [new_id_]
+
+
 def test_featured_versions_need_a_version_list(lists: ListFixture):
     query = (
         f'{{ project(name: "{lists.project.name}") {{ '
