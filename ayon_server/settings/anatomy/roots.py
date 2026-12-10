@@ -43,6 +43,5 @@ default_roots = [
         windows="C:/projects",
         linux="/mnt/share/projects",
         darwin="/Volumes/projects",
-        scope=["studio", "project", "site"],
     )
 ]
