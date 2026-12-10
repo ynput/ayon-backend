@@ -275,6 +275,32 @@ def test_task_items(graphql: GraphQL, lists: ListFixture):
     assert items == []
 
 
+def test_latest_comments(graphql: GraphQL, lists: ListFixture):
+    """Each item has the 5 newest comments of its own entity"""
+    project = lists.project
+    comments = {"a": [f"a{i}" for i in range(6)], "b": ["b0"], "c": []}
+    for name, bodies in comments.items():
+        for body in bodies:
+            response = lists.api.post(
+                f"/api/projects/{project.name}/folders/{lists.folders[name]}"
+                "/activities",
+                json={"activityType": "comment", "body": body},
+            )
+            assert response.status_code == 201, response.text
+
+    data = graphql(
+        f'{{ project(name: "{project.name}") {{ '
+        f'entityList(id: "{lists.list_id}") {{ items {{ edges {{ entityId '
+        "node { ... on FolderNode { latestComments { body } } } } } } } }"
+    )
+    edges = data["project"]["entityList"]["items"]["edges"]
+    result = {
+        name: [c["body"] for c in edge["node"]["latestComments"]]
+        for name, edge in zip(names(lists, edges), edges, strict=True)
+    }
+    assert result == {"a": ["a5", "a4", "a3", "a2", "a1"], "b": ["b0"], "c": []}
+
+
 #
 # Duplicating
 #
