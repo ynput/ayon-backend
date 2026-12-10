@@ -2,6 +2,8 @@ import asyncio
 import json
 from typing import Any, Literal
 
+from ayon_server.helpers.media_input import media_input_args
+
 ReviewableAvailability = Literal[
     "unknown", "conversionRequired", "conversionRecommended", "ready"
 ]
@@ -20,6 +22,7 @@ async def ffprobe(file_path: str, timeout: float | None = None) -> dict[str, Any
         "json",
         "-show_format",
         "-show_streams",
+        *media_input_args(file_path),
         file_path,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

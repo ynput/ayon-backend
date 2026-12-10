@@ -20,6 +20,7 @@ from ayon_server.exceptions import (
     UnsupportedMediaException,
 )
 from ayon_server.files import Storages
+from ayon_server.helpers.media_input import media_input_args
 from ayon_server.helpers.mimetypes import is_image_mime_type, is_video_mime_type
 from ayon_server.helpers.thumbnails.common import get_fake_thumbnail, retrieve_thumbnail
 from ayon_server.helpers.thumbnails.store_thumbnail import store_thumbnail
@@ -53,7 +54,7 @@ async def create_video_thumbnail(
             if timestamp is not None:
                 cmd.extend(["-ss", str(timestamp)])
 
-            cmd.extend(["-y", "-i", video_path])
+            cmd.extend(["-y", *media_input_args(video_path), "-i", video_path])
             if thumbnail:
                 target_size = ayonconfig.thumbnail_size
                 cmd.extend(

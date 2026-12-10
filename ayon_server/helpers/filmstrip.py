@@ -42,6 +42,7 @@ from ayon_server.exceptions import (
 )
 from ayon_server.files import Storages
 from ayon_server.helpers.ffprobe import ffprobe
+from ayon_server.helpers.media_input import media_input_args
 from ayon_server.helpers.mimetypes import is_video_mime_type
 from ayon_server.helpers.thumbnails.thumbnail_acl import ensure_accessible
 from ayon_server.helpers.thumbnails.thumbnail_info_resolvers import (
@@ -184,7 +185,15 @@ async def _decode_frames(
 
     async with aiofiles.tempfile.TemporaryDirectory() as temp_dir:
         cmd = _ffmpeg_base_args()
-        cmd.extend(["-threads", str(DECODE_THREADS), "-i", video_path])
+        cmd.extend(
+            [
+                "-threads",
+                str(DECODE_THREADS),
+                *media_input_args(video_path),
+                "-i",
+                video_path,
+            ]
+        )
         cmd.extend(_output_args(frame_size, stream_index, select_filter))
         cmd.extend(
             [
@@ -283,6 +292,7 @@ async def _extract_frame(
             "1",
             "-ss",
             f"{timestamp:.3f}",
+            *media_input_args(video_path),
             "-i",
             video_path,
         ]
