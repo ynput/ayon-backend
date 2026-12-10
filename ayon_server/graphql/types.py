@@ -34,7 +34,14 @@ class ColumnStats:
     distribution: JSON | None = None
 
 
-@strawberry.type
+@strawberry.type(
+    description=(
+        "Pagination information. With last, edges are returned in reverse sort "
+        "order (newest first when sorting by creation time), unlike Relay. "
+        "To continue backwards, pass endCursor as before while hasPreviousPage "
+        "is true. Using startCursor as before can repeat rows from the previous page."
+    )
+)
 class PageInfo:
     has_next_page: bool = False
     has_previous_page: bool = False

@@ -97,8 +97,23 @@ def sortdesc(sort_options: dict[str, str]) -> StrawberryArgumentAnnotation:
 
 ARGFirst = Annotated[int | None, argdesc("Pagination: first")]
 ARGAfter = Annotated[str | None, argdesc("Pagination: first")]
-ARGLast = Annotated[int | None, argdesc("Pagination: last")]
-ARGBefore = Annotated[str | None, argdesc("Pagination: before")]
+ARGLast = Annotated[
+    int | None,
+    argdesc(
+        "Return up to this many edges in reverse sort order "
+        "(newest first when sorting by creation time). "
+        "To continue backwards, pass pageInfo.endCursor as before while "
+        "pageInfo.hasPreviousPage is true. Unlike Relay, do not use startCursor."
+    ),
+]
+ARGBefore = Annotated[
+    str | None,
+    argdesc(
+        "Return edges before this cursor in the sort order. With last, "
+        "use the previous page's pageInfo.endCursor, not startCursor, "
+        "to continue backwards without repeating rows."
+    ),
+]
 ARGIds = Annotated[list[str] | None, argdesc("List of ids to be returned")]
 ARGHasLinks = Annotated[HasLinksFilter | None, argdesc("Filter by links presence")]
 ARGIncludeInternalFolder = Annotated[
