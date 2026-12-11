@@ -41,8 +41,8 @@ def make_video(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def upload(project: TempProject, video: bytes, **params: str) -> str:
-    """Upload the video to a new version, return the version id"""
+def upload(project: TempProject, video: bytes, **params: str) -> tuple[str, str]:
+    """Upload the video to a new version, return the version and file ids"""
     product_id = project.create(
         "product",
         name=f"product_{uuid.uuid4().hex[:8]}",
@@ -61,7 +61,7 @@ def upload(project: TempProject, video: bytes, **params: str) -> str:
         headers={"x-file-name": "review.mp4", "content-type": "video/mp4"},
     )
     assert response.status_code == 200, response.text
-    return version_id
+    return version_id, response.json()["fileId"]
 
 
 def thumbnail_brightness(project: TempProject, version_id: str) -> float:
@@ -83,8 +83,21 @@ def test_thumbnail_frame_from_anatomy(temp_project: TempProject, tmp_path: Path)
     assert project.api.post(anatomy_url, json=anatomy).status_code == 204
 
     # the setting applies only to uploads asking for it (web interface)
-    default_version = upload(project, video)
-    applied_version = upload(project, video, applyThumbnailSettings="true")
+    default_version, _ = upload(project, video)
+    applied_version, _ = upload(project, video, applyThumbnailSettings="true")
 
     assert thumbnail_brightness(project, default_version) < 30
     assert thumbnail_brightness(project, applied_version) > 220
+
+
+def test_thumbnail_from_player_frame(temp_project: TempProject, tmp_path: Path):
+    project = temp_project
+    version_id, file_id = upload(project, make_video(tmp_path / "review.mp4"))
+    url = f"/api/projects/{project.name}/versions/{version_id}/thumbnail/fromFile"
+
+    response = project.api.post(url, json={"fileId": file_id, "timestamp": 3.9})
+    assert response.status_code == 200, response.text
+    assert thumbnail_brightness(project, version_id) > 220
+
+    response = project.api.post(url, json={"fileId": "0" * 32, "timestamp": 1.0})
+    assert response.status_code == 404
