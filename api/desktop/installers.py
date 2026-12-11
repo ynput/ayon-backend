@@ -16,6 +16,7 @@ from ayon_server.exceptions import (
     NotFoundException,
 )
 from ayon_server.helpers.cloud import CloudUtils
+from ayon_server.helpers.platform_tags import normalize_distro
 from ayon_server.installer import background_installer
 from ayon_server.installer.models import (
     InstallerManifest,
@@ -24,7 +25,7 @@ from ayon_server.installer.models import (
 )
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
-from ayon_server.types import Field, OPModel, Platform
+from ayon_server.types import Arch, Field, OPModel, Platform
 
 from .common import (
     InstallResponseModel,
@@ -95,8 +96,28 @@ async def list_installers(
     version: str | None = Query(None, description="Version of the package"),
     platform: Platform | None = Query(None, description="Platform of the package"),
     variant: Literal["production", "staging"] | None = Query(None),
+    arch: Arch | None = Query(
+        None,
+        description=(
+            "CPU architecture of the client. "
+            "Returns installers built for it and generic ones (without arch)"
+        ),
+    ),
+    distro: str | None = Query(
+        None,
+        description=(
+            "Linux distribution of the client (e.g. rocky9). "
+            "Returns installers built for it and generic ones (without distro)"
+        ),
+    ),
 ) -> InstallerListModel:
-    return await get_installers(version=version, platform=platform, variant=variant)
+    return await get_installers(
+        version=version,
+        platform=platform,
+        variant=variant,
+        arch=arch,
+        distro=distro,
+    )
 
 
 @router.post("/installers", status_code=201, dependencies=[NoDelegatedAccess])
@@ -129,17 +150,18 @@ async def create_installer(
 
     if not force:
         # double-check - filename check might not be enough,
-        # we must check whether there is a manifest with the same version and Platform
-        existing_installers = await list_installers(
-            user=user,
+        # we must check whether there is a manifest with the same version
+        # and platform variant (platform, distro, arch)
+        existing_installers = await get_installers(
             version=payload.version,
             platform=payload.platform,
-            variant=None,
         )
-        if existing_installers.installers:
-            raise AyonException(
-                "Installer with the same version and platform already exists"
-            )
+        for existing in existing_installers.installers:
+            if existing.distro == payload.distro and existing.arch == payload.arch:
+                raise AyonException(
+                    "Installer with the same version and platform "
+                    f"({payload.platform_tag}) already exists"
+                )
 
     if url:
         hash = hashlib.sha256(f"installer_install_{url}".encode()).hexdigest()
@@ -177,7 +199,7 @@ async def create_installer(
         background_tasks.add_task(background_installer.enqueue, event_id)
 
     async with aiofiles.open(payload.path, "w") as f:
-        await f.write(payload.model_dump_json(exclude_none=True))
+        await f.write(payload.manifest_json())
 
     return InstallResponseModel(event_id=event_id)
 
@@ -237,16 +259,37 @@ async def patch_installer(user: CurrentUser, filename: str, payload: SourcesPatc
     manifest.sources = payload.sources
 
     async with aiofiles.open(manifest.path, "w") as f:
-        await f.write(manifest.model_dump_json(exclude_none=True))
+        await f.write(manifest.manifest_json())
     return EmptyResponse(status_code=204)
+
+
+def _installer_sort_key(installer: Installer) -> tuple[bool, bool, bool]:
+    # Older launchers use the first installer matching version and platform,
+    # so the most compatible variant of each platform must be listed first:
+    # x86_64 (or unspecified) arch (x86_64 macOS build runs on arm too),
+    # then generic (no distro) builds
+    return (
+        installer.arch not in (None, "x86_64"),
+        installer.distro is not None,
+        installer.arch is not None,
+    )
 
 
 async def get_installers(
     version: str | None = None,
     platform: Platform | None = None,
     variant: Literal["production", "staging"] | None = None,
+    *,
+    arch: Arch | None = None,
+    distro: str | None = None,
 ) -> InstallerListModel:
+    """List installers.
+
+    `arch` and `distro` filters match installers built for the given
+    arch / distro and generic installers (without arch / distro).
+    """
     result: list[Installer] = []
+    distro = normalize_distro(distro)
 
     if variant in ["production", "staging"]:
         r = await Postgres.fetch(
@@ -281,5 +324,13 @@ async def get_installers(
         if version is not None and version != manifest.version:
             continue
 
+        if arch is not None and manifest.arch not in (None, arch):
+            continue
+
+        if distro is not None and manifest.distro not in (None, distro):
+            continue
+
         result.append(manifest)
+
+    result.sort(key=_installer_sort_key)
     return InstallerListModel(installers=result)

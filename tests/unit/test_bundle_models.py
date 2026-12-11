@@ -6,6 +6,7 @@ and `BundlePatchModel` is used to update a bundle.
 """
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from api.bundles import check_bundle as check_bundle_module
 from api.bundles.models import (
     AddonDevelopmentItem,
     BundleDataModel,
@@ -20,8 +22,22 @@ from api.bundles.models import (
     BundlePatchModel,
     DependencyPackagesModel,
 )
+from api.desktop import installers as desktop_installers
 from ayon_server.bundles import project_bundles
 from ayon_server.entities import ProjectEntity
+from ayon_server.helpers.platform_tags import (
+    PlatformTagInfo,
+    build_platform_tag,
+    get_platform_tag_fallbacks,
+    is_compatible_with_platform_tag,
+    parse_platform_tag,
+)
+from ayon_server.installer.common import get_dependency_package_options
+from ayon_server.installer.models import (
+    BasePackageModel,
+    DependencyPackageManifest,
+    InstallerManifest,
+)
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 
@@ -363,3 +379,361 @@ class TestProjectBundles:
             project_bundles.get_project_bundle_addons("test_project", "production")
         )
         assert result == {"core": "1.0.0"}
+
+
+#
+# Platform tags (installer / dependency package variants)
+#
+
+
+class TestPlatformTags:
+    @pytest.mark.parametrize(
+        "tag, expected",
+        [
+            ("windows", ("windows", None, None)),
+            ("windows-x86_64", ("windows", None, "x86_64")),
+            ("windows-arm64", ("windows", None, "arm64")),
+            ("darwin-arm64", ("darwin", None, "arm64")),
+            ("linux", ("linux", None, None)),
+            ("linux-rocky9", ("linux", "rocky9", None)),
+            ("linux-x86_64", ("linux", None, "x86_64")),
+            ("linux-rocky9-x86_64", ("linux", "rocky9", "x86_64")),
+            ("linux-ubuntu22-arm64", ("linux", "ubuntu22", "arm64")),
+        ],
+    )
+    def test_parse(self, tag, expected):
+        assert parse_platform_tag(tag) == PlatformTagInfo(*expected)
+        assert build_platform_tag(*expected) == tag
+
+    @pytest.mark.parametrize(
+        "tag",
+        [
+            "",
+            "amiga",
+            "Windows",
+            "linux-",
+            "linux-Rocky9",
+            "linux-rocky_9",
+            "linux-rocky9-x86_64-extra",
+            "linux-arm64-x86_64",  # distro must not be an arch name
+            "windows-rocky9",  # distro only for linux
+            "darwin-rocky9-arm64",
+            "linux-rocky9-amd64",
+        ],
+    )
+    def test_invalid(self, tag):
+        with pytest.raises(ValueError):
+            parse_platform_tag(tag)
+        with pytest.raises(ValidationError):
+            DependencyPackagesModel.model_validate({tag: "package.zip"})
+
+    def test_build_drops_non_linux_distro(self):
+        assert build_platform_tag("darwin", "rocky9", "arm64") == "darwin-arm64"
+
+    @pytest.mark.parametrize(
+        "identity, expected",
+        [
+            (
+                ("linux", "rocky9", "x86_64"),
+                ["linux-rocky9-x86_64", "linux-rocky9", "linux-x86_64", "linux"],
+            ),
+            (("linux", "rocky9", None), ["linux-rocky9", "linux"]),
+            (("linux", None, "arm64"), ["linux-arm64", "linux"]),
+            (("linux", None, None), ["linux"]),
+            (("darwin", None, "arm64"), ["darwin-arm64", "darwin"]),
+            (("windows", "rocky9", "x86_64"), ["windows-x86_64", "windows"]),
+        ],
+    )
+    def test_fallbacks(self, identity, expected):
+        assert get_platform_tag_fallbacks(*identity) == expected
+
+    @pytest.mark.parametrize(
+        "tag, package, expected",
+        [
+            ("linux", ("linux", None, None), True),
+            # plain platform is a fallback for all variants
+            ("linux", ("linux", "rocky9", "x86_64"), True),
+            ("windows", ("windows", None, "arm64"), True),
+            ("linux-rocky9-x86_64", ("linux", "rocky9", "x86_64"), True),
+            # generic packages
+            ("linux-rocky9-x86_64", ("linux", None, None), True),
+            ("linux-rocky9-x86_64", ("linux", "rocky9", None), True),
+            ("linux-rocky9", ("linux", "rocky9", "arm64"), True),
+            # conflicts
+            ("linux-rocky9-x86_64", ("linux", "ubuntu22", "x86_64"), False),
+            ("linux-rocky9-x86_64", ("linux", "rocky9", "arm64"), False),
+            ("darwin-arm64", ("darwin", None, "x86_64"), False),
+            ("darwin-arm64", ("windows", None, "arm64"), False),
+            ("linux", ("windows", None, None), False),
+            ("invalid", ("linux", None, None), False),
+        ],
+    )
+    def test_compatibility(self, tag, package, expected):
+        assert is_compatible_with_platform_tag(tag, *package) is expected
+
+    def test_dependency_packages_tag_keys(self):
+        value = {
+            "windows": "win.zip",
+            "windows-arm64": "win_arm.zip",
+            "linux-rocky9-x86_64": "rocky.zip",
+            "darwin-x86_64": None,
+        }
+        packages = DependencyPackagesModel.model_validate(value)
+        assert packages.root == value
+        data = BundleDataModel(dependency_packages=value)
+        assert data.model_dump()["dependency_packages"] == value
+        patch = BundlePatchModel.model_validate({"dependencyPackages": value})
+        assert patch.dependency_packages is not None
+        assert patch.dependency_packages.root == value
+
+
+#
+# Installer and dependency package manifests
+#
+
+
+def installer(**kwargs: Any) -> InstallerManifest:
+    data = {"filename": "installer.sh", "platform": "linux", "version": "1.0.0"}
+    data.update(kwargs)
+    return InstallerManifest.model_validate(data)
+
+
+class TestPackageManifests:
+    def test_legacy_manifest(self):
+        manifest = installer(platform="windows")
+        assert manifest.distro is None
+        assert manifest.arch is None
+        assert manifest.platform_tag == "windows"
+
+    @pytest.mark.parametrize("key", ["distro", "distroShort", "distro_short"])
+    def test_distro_aliases(self, key):
+        manifest = installer(**{key: "rocky9"})
+        assert manifest.distro == "rocky9"
+        dump = manifest.model_dump(by_alias=True, exclude_none=True)
+        assert dump["distro"] == "rocky9"
+        assert "distroShort" not in dump
+        assert "distro_short" not in dump
+
+    def test_distro_normalization(self):
+        assert installer(distro="Rocky 9.4").distro == "rocky94"
+        assert installer(distro="Ubuntu-22").distro == "ubuntu22"
+        assert installer(distro="").distro is None
+        with pytest.raises(ValidationError):
+            installer(distro="arm64")
+
+    def test_non_linux_distro_is_dropped(self):
+        manifest = installer(platform="darwin", distro="rocky9", arch="arm64")
+        assert manifest.distro is None
+        assert manifest.platform_tag == "darwin-arm64"
+
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            ("x86_64", "x86_64"),
+            ("AMD64", "x86_64"),
+            ("x64", "x86_64"),
+            ("arm64", "arm64"),
+            ("aarch64", "arm64"),
+            ("armv8l", "arm64"),
+            (None, None),
+        ],
+    )
+    def test_arch(self, value, expected):
+        assert installer(arch=value).arch == expected
+
+    def test_invalid_arch(self):
+        with pytest.raises(ValidationError):
+            installer(arch="riscv64")
+
+    def test_platform_tag(self):
+        manifest = installer(distro="rocky9", arch="x86_64", platformTag="ignored")
+        assert manifest.platform_tag == "linux-rocky9-x86_64"
+        dump = manifest.model_dump(by_alias=True, exclude_none=True)
+        assert dump["platformTag"] == "linux-rocky9-x86_64"
+
+    def test_stored_manifest(self):
+        manifest = installer(distro="rocky9", arch="arm64", python_version="3.11")
+        stored = json.loads(manifest.manifest_json())
+        assert "platform_tag" not in stored
+        assert stored["distro"] == "rocky9"
+        assert stored["arch"] == "arm64"
+        assert stored["python_version"] == "3.11"
+        assert InstallerManifest.model_validate(stored) == manifest
+
+    def test_stored_dependency_package(self):
+        """Manifest stored by server 1.15.10 (with distro_short)."""
+        manifest = DependencyPackageManifest.model_validate(
+            {
+                "filename": "pkg.zip",
+                "platform": "linux",
+                "installer_version": "1.0.0",
+                "distro_short": "rocky9",
+            }
+        )
+        assert manifest.platform_tag == "linux-rocky9"
+
+
+def package(
+    filename: str,
+    platform: str,
+    distro: str | None = None,
+    arch: str | None = None,
+) -> BasePackageModel:
+    return BasePackageModel.model_validate(
+        {"filename": filename, "platform": platform, "distro": distro, "arch": arch}
+    )
+
+
+class TestDependencyPackageOptions:
+    def test_options(self):
+        options = get_dependency_package_options(
+            [
+                package("win.zip", "windows"),
+                package("win_arm.zip", "windows", arch="arm64"),
+                package("rocky.zip", "linux", "rocky9", "x86_64"),
+                package("ubuntu.zip", "linux", "ubuntu22", "x86_64"),
+                package("linux.zip", "linux"),
+            ]
+        )
+        assert options == {
+            "windows": ["win_arm.zip", "win.zip"],
+            "linux": ["ubuntu.zip", "rocky.zip", "linux.zip"],
+            "darwin": [],
+            "linux-rocky9-x86_64": ["rocky.zip", "linux.zip"],
+            "linux-ubuntu22-x86_64": ["ubuntu.zip", "linux.zip"],
+            "windows-arm64": ["win_arm.zip", "win.zip"],
+        }
+
+
+#
+# Installer listing and bundle check
+#
+
+
+def mock_installers(
+    monkeypatch: pytest.MonkeyPatch, manifests: list[InstallerManifest]
+) -> None:
+    by_name = {
+        m.filename: desktop_installers.Installer.model_validate(m.model_dump())
+        for m in manifests
+    }
+
+    def iter_names(directory: str):
+        yield from by_name
+
+    monkeypatch.setattr(desktop_installers, "iter_names", iter_names)
+    monkeypatch.setattr(desktop_installers, "get_manifest", by_name.__getitem__)
+
+
+INSTALLERS = [
+    installer(filename="arm.sh", platform="darwin", arch="arm64"),
+    installer(filename="intel.sh", platform="darwin", arch="x86_64"),
+    installer(filename="rocky_arm.sh", distro="rocky9", arch="arm64"),
+    installer(filename="rocky.sh", distro="rocky9", arch="x86_64"),
+    installer(filename="generic_x86.sh", arch="x86_64"),
+    installer(filename="generic.sh"),
+    installer(filename="old.sh", version="0.9.0"),
+]
+
+
+class TestInstallerList:
+    def filenames(self, monkeypatch, **kwargs: Any) -> list[str]:
+        mock_installers(monkeypatch, INSTALLERS)
+        result = asyncio.run(desktop_installers.get_installers(**kwargs))
+        return [i.filename for i in result.installers]
+
+    def test_ordering(self, monkeypatch):
+        """Old launchers use the first match of version and platform."""
+        assert self.filenames(monkeypatch, version="1.0.0", platform="darwin") == [
+            "intel.sh",
+            "arm.sh",
+        ]
+        assert self.filenames(monkeypatch, version="1.0.0", platform="linux") == [
+            "generic.sh",
+            "generic_x86.sh",
+            "rocky.sh",
+            "rocky_arm.sh",
+        ]
+
+    def test_filters(self, monkeypatch):
+        assert self.filenames(
+            monkeypatch, version="1.0.0", platform="linux", arch="arm64"
+        ) == ["generic.sh", "rocky_arm.sh"]
+        assert self.filenames(
+            monkeypatch,
+            version="1.0.0",
+            platform="linux",
+            arch="x86_64",
+            distro="Rocky 9",
+        ) == ["generic.sh", "generic_x86.sh", "rocky.sh"]
+        assert self.filenames(
+            monkeypatch, version="1.0.0", platform="linux", distro="ubuntu22"
+        ) == ["generic.sh", "generic_x86.sh"]
+
+
+class TestCheckBundlePythonVersions:
+    def check(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tag: str,
+        package: DependencyPackageManifest,
+        installers: list[InstallerManifest],
+        installer_version: str | None = "1.0.0",
+    ) -> list[str]:
+        async def get_manifest(filename: str) -> DependencyPackageManifest:
+            return package
+
+        mock_installers(monkeypatch, installers)
+        monkeypatch.setattr(check_bundle_module, "get_manifest", get_manifest)
+        issues = asyncio.run(
+            check_bundle_module._validate_python_package_compatibility(
+                bundle(installer_version=installer_version), tag, package.filename
+            )
+        )
+        return [f"{i.severity}: {i.message}" for i in issues]
+
+    def package(self, **kwargs: Any) -> DependencyPackageManifest:
+        data = {
+            "filename": "pkg.zip",
+            "platform": "linux",
+            "installer_version": "1.0.0",
+            "python_version": "3.11.9",
+        }
+        data.update(kwargs)
+        return DependencyPackageManifest.model_validate(data)
+
+    def test_multiple_installers(self, monkeypatch):
+        installers = [
+            installer(filename="rocky.sh", distro="rocky9", python_version="3.11.5"),
+            installer(filename="ubuntu.sh", distro="ubuntu22", python_version="3.9"),
+        ]
+        package = self.package()
+        assert self.check(monkeypatch, "linux-rocky9", package, installers) == []
+        # plain platform is used by all distros
+        issues = self.check(monkeypatch, "linux", package, installers)
+        assert len(issues) == 1
+        assert "ubuntu.sh" in issues[0]
+
+    def test_generic_installer(self, monkeypatch):
+        installers = [installer(filename="any.sh", python_version="3.11")]
+        package = self.package(distro="rocky9", arch="x86_64")
+        assert self.check(monkeypatch, "linux-rocky9-x86_64", package, installers) == []
+
+    def test_no_matching_installer(self, monkeypatch):
+        installers = [installer(filename="arm.sh", arch="arm64", python_version="3.11")]
+        issues = self.check(monkeypatch, "linux-x86_64", self.package(), installers)
+        assert len(issues) == 1
+        assert issues[0].startswith("error: No installer 1.0.0")
+
+    def test_incompatible_package(self, monkeypatch):
+        package = self.package(arch="arm64")
+        issues = self.check(monkeypatch, "linux-x86_64", package, [])
+        assert len(issues) == 1
+        assert "built for 'linux-arm64'" in issues[0]
+
+    def test_no_installer_version(self, monkeypatch):
+        issues = self.check(
+            monkeypatch, "linux", self.package(), [], installer_version=None
+        )
+        assert len(issues) == 1
+        assert issues[0].startswith("error:")

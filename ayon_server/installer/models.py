@@ -1,8 +1,15 @@
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import field_validator
+from pydantic import AliasChoices, field_validator, model_validator
+from pydantic import Field as PydanticField
 
-from ayon_server.types import Field, OPModel, Platform
+from ayon_server.helpers.platform_tags import (
+    ARCHS,
+    build_platform_tag,
+    normalize_arch,
+    normalize_distro,
+)
+from ayon_server.types import Arch, Field, OPModel, Platform
 
 # For type=server, we do not use absolute url, because base server url can
 # be different for different users. Instead, we provide just the information
@@ -71,14 +78,66 @@ class BasePackageModel(OPModel):
             example="3.11",
         ),
     ] = None
-    distro_short: Annotated[
+    distro: Annotated[
         str | None,
         Field(
-            title="Short distribution name",
-            description="Short name of the Linux distribution",
+            title="Linux distribution",
+            description=(
+                "Linux distribution the package is built for "
+                "({distro id}{major version}). Used only for linux."
+            ),
             example="rocky9",
         ),
+        # distroShort (distro_short) was used by server 1.15.10
+        PydanticField(
+            validation_alias=AliasChoices("distro", "distroShort", "distro_short")
+        ),
     ] = None
+    arch: Annotated[
+        Arch | None,
+        Field(
+            title="CPU architecture",
+            description="CPU architecture the package is built for",
+            example="x86_64",
+        ),
+    ] = None
+    # A regular field (not computed_field) to be included in the API schema,
+    # which is generated from the validation models
+    platform_tag: Annotated[
+        str,
+        Field(
+            title="Platform tag",
+            description=(
+                "{platform}[-{distro}][-{arch}]. "
+                "Read-only, computed by the server (ignored on input)"
+            ),
+            example="linux-rocky9-x86_64",
+        ),
+    ] = ""
+
+    @field_validator("distro", mode="before")
+    @classmethod
+    def validate_distro(cls, value: Any) -> str | None:
+        distro = normalize_distro(value)
+        if distro in ARCHS:
+            raise ValueError(f"'{distro}' is not a valid distribution name")
+        return distro
+
+    @field_validator("arch", mode="before")
+    @classmethod
+    def validate_arch(cls, value: Any) -> str | None:
+        return normalize_arch(value)
+
+    @model_validator(mode="after")
+    def validate_platform_tag(self) -> Self:
+        if self.platform != "linux":
+            self.distro = None
+        self.platform_tag = build_platform_tag(self.platform, self.distro, self.arch)
+        return self
+
+    def manifest_json(self) -> str:
+        """Serialize the manifest to be stored on the disk."""
+        return self.model_dump_json(exclude_none=True, exclude={"platform_tag"})
 
 
 class SourcesPatchModel(OPModel):
