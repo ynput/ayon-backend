@@ -141,5 +141,5 @@ async def accept_invite(
     return LoginResponseModel(
         detail="Password changed",
         token=session.token,
-        user=session.user,
+        user=session.user_entity.as_user(session.user_entity),
     )
