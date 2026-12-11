@@ -19,6 +19,7 @@ from ayon_server.background.workers import background_workers
 from ayon_server.config import ayonconfig
 from ayon_server.events import EventStream
 from ayon_server.helpers.cloud import CloudUtils
+from ayon_server.helpers.modules import _find_addon_namespace
 from ayon_server.helpers.replicas import ServerReplicas
 from ayon_server.initialize import ayon_init
 from ayon_server.lib.postgres import Postgres
@@ -204,6 +205,89 @@ async def confirm_hot_load(event: "EventModel") -> None:
         )
 
 
+def remove_addon_version_endpoints(
+    target_app: "FastAPI", addon_name: str, version: str
+) -> None:
+    """Remove the routes init_addon_version_endpoints added for the version"""
+    prefix = f"/api/addons/{addon_name}/{version}/"
+    target_app.router.routes[:] = [
+        route
+        for route in target_app.router.routes
+        if not getattr(route, "path", "").startswith(prefix)
+    ]
+    target_app.openapi_schema = None  # rebuilt without them on the next request
+
+
+def unsubscribe_addon_hooks(addon: BaseServerAddon) -> None:
+    """Remove the event handlers the addon version subscribed.
+
+    A handler belongs to the version when it is a method of the addon
+    or is defined in one of the version's modules (its own namespace,
+    see helpers.modules.import_module).
+    """
+    namespace = _find_addon_namespace(type(addon).__module__)
+    tokens = []
+    for hooks in (EventStream.global_hooks, EventStream.local_hooks):
+        for mapping in hooks.values():
+            for token, handler in mapping.items():
+                func = getattr(handler, "func", handler)  # functools.partial
+                if getattr(func, "__self__", None) is addon or (
+                    namespace is not None
+                    and _find_addon_namespace(getattr(func, "__module__", "") or "")
+                    == namespace
+                ):
+                    tokens.append(token)
+    for token in tokens:
+        EventStream.unsubscribe(token)
+
+
+async def unload_removed_addon_versions(
+    target_app: "FastAPI",
+) -> list[BaseServerAddon]:
+    """Unload the addon versions whose directory was deleted.
+
+    Runs on every addon.hot_unload event and right after a delete on the
+    replica that deleted it. The event contents are ignored, so a forged
+    event only causes a check of the addons directory.
+    Returns the versions unloaded.
+    """
+    removed: list[BaseServerAddon] = []
+    async with _load_lock:
+        try:
+            removed = AddonLibrary.unload_removed_versions()
+            for addon in removed:
+                remove_addon_version_endpoints(target_app, addon.name, addon.version)
+                unsubscribe_addon_hooks(addon)
+                logger.info(f"Addon {addon.name} {addon.version} unloaded")
+        except Exception:
+            log_traceback("Unable to unload deleted addons live")
+            await require_server_restart(
+                None, "Restart the server to apply the addon changes."
+            )
+        finally:
+            await AddonLibrary.clear_addon_list_cache()
+    return removed
+
+
+async def confirm_hot_unload(event: "EventModel") -> None:
+    """Finish the hot unload event once no ready replica has the addon.
+
+    Each replica checks after its own unload, so the last one finishes it.
+    """
+    name, version = event.summary.get("name"), event.summary.get("version")
+    if not name:
+        return
+    await replica_heartbeat.beat()  # publish this replica's addons now
+    replicas = [r async for r in ServerReplicas.iter()]
+    if ServerReplicas.unloaded_everywhere(replicas, name, version):
+        what = f"{name} {version}" if version else name
+        await EventStream.update(
+            event.id,
+            status="finished",
+            description=f"Addon {what} unloaded",
+        )
+
+
 def init_addon_static(target_app: "FastAPI") -> None:
     """Serve static files for addon frontends."""
 
@@ -288,8 +372,13 @@ async def _startup(app: "FastAPI") -> None:
             await load_new_addon_versions(app)
             await confirm_hot_load(event)
 
+        async def hot_unload_addons(event: "EventModel") -> None:
+            await unload_removed_addon_versions(app)
+            await confirm_hot_unload(event)
+
         # Scan after subscribing: catches versions installed during the startup
         EventStream.subscribe("addon.hot_load", hot_load_addons, all_nodes=True)
+        EventStream.subscribe("addon.hot_unload", hot_unload_addons, all_nodes=True)
         await load_new_addon_versions(app)
 
         logger.trace(f"{len(app.routes)} routes registered")
