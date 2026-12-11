@@ -40,6 +40,21 @@ def test_own_record_hides_secrets(api: httpx.Client) -> None:
     assert set(response.json()["user"].get("data", {})).isdisjoint(SECRETS)
 
 
+def test_sessions_hide_secrets(api: httpx.Client) -> None:
+    """Session endpoints return the user record without its secrets."""
+    response = api.post("/api/auth/sessions", json={})
+    assert response.status_code == 200, response.text
+    token = response.json()["token"]
+    try:
+        assert set(response.json()["user"].get("data", {})).isdisjoint(SECRETS)
+        response = api.get("/api/auth/sessions")
+        assert response.status_code == 200, response.text
+        for session in response.json():
+            assert set(session["user"].get("data", {})).isdisjoint(SECRETS)
+    finally:
+        api.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
+
+
 def test_manager_cannot_become_admin(api: httpx.Client) -> None:
     """A manager has no way to gain admin powers."""
     suffix = uuid.uuid4().hex[:8]
