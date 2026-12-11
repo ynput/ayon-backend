@@ -210,6 +210,15 @@ def test_anatomy_round_trip_changes_nothing(project: TempProject):
         assert after[key] == before[key], key
 
 
+def test_anatomy_reviewables_round_trip(project: TempProject):
+    anatomy = get_anatomy(project)
+    assert anatomy["reviewables"]["thumbnail_duration_split"] == 0.0
+    anatomy["reviewables"]["thumbnail_duration_split"] = 0.25
+    assert post_anatomy(project, anatomy).status_code == 204
+    assert get(project)["config"]["reviewables"] == {"thumbnail_duration_split": 0.25}
+    assert get_anatomy(project)["reviewables"]["thumbnail_duration_split"] == 0.25
+
+
 def test_rename_via_anatomy(project: TempProject):
     ids = entities(project)
     anatomy = get_anatomy(project)

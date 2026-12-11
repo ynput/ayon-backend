@@ -1,11 +1,29 @@
 import pytest
 from pydantic import ValidationError
 
+from ayon_server.helpers.deploy_project import anatomy_to_project_data
 from ayon_server.settings.anatomy import Anatomy
 from ayon_server.settings.anatomy.folder_types import FolderType
+from ayon_server.settings.anatomy.reviewables import Reviewables
 from ayon_server.settings.anatomy.statuses import Status
 from ayon_server.settings.anatomy.tags import Tag
 from ayon_server.settings.anatomy.task_types import TaskType
+
+
+class TestReviewables:
+    def test_default_is_not_stored(self):
+        config = anatomy_to_project_data(Anatomy())["config"]
+        assert config["reviewables"] == {}
+
+    def test_custom_value_is_stored(self):
+        anatomy = Anatomy(reviewables={"thumbnail_duration_split": 0.5})
+        config = anatomy_to_project_data(anatomy)["config"]
+        assert config["reviewables"] == {"thumbnail_duration_split": 0.5}
+
+    @pytest.mark.parametrize("value", [-0.1, 1.1])
+    def test_out_of_range_is_rejected(self, value):
+        with pytest.raises(ValidationError):
+            Reviewables(thumbnail_duration_split=value)
 
 
 class TestOriginalName:
