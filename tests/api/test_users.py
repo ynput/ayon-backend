@@ -4,6 +4,15 @@ import uuid
 
 import httpx
 
+SECRETS = (
+    "password",
+    "apiKey",
+    "apiKeys",
+    "passwordResetRequest",
+    "supportToken",
+    "inviteRequest",
+)
+
 
 def test_get_user_hides_secrets(api: httpx.Client) -> None:
     """Reading another user never returns data that allows logging in as them."""
@@ -14,10 +23,21 @@ def test_get_user_hides_secrets(api: httpx.Client) -> None:
         response = api.get(f"/api/users/{name}")
         assert response.status_code == 200, response.text
         data = response.json()["data"]
-        for key in ("password", "apiKey", "apiKeys", "passwordResetRequest"):
-            assert key not in data
+        assert set(data).isdisjoint(SECRETS)
     finally:
         api.delete(f"/api/users/{name}")
+
+
+def test_own_record_hides_secrets(api: httpx.Client) -> None:
+    """Not even the user gets the data that allows logging in as them."""
+    name = api.get("/api/users/me").json()["name"]
+    for path in ("/api/users/me", f"/api/users/{name}", "/api/profile"):
+        response = api.get(path)
+        assert response.status_code == 200, response.text
+        assert set(response.json().get("data", {})).isdisjoint(SECRETS), path
+    response = api.get("/api/info")
+    assert response.status_code == 200, response.text
+    assert set(response.json()["user"].get("data", {})).isdisjoint(SECRETS)
 
 
 def test_manager_cannot_become_admin(api: httpx.Client) -> None:

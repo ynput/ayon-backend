@@ -2,7 +2,6 @@ from typing import Annotated, Any
 
 from fastapi import Path
 
-from ayon_server.api.auth import SECRET_USER_DATA_KEYS
 from ayon_server.api.dependencies import (
     AllowGuests,
     CurrentUser,
@@ -14,6 +13,7 @@ from ayon_server.auth.session import Session, UserSessionModel
 from ayon_server.auth.utils import validate_password
 from ayon_server.entities import UserEntity
 from ayon_server.entities.models.user import UserModel, UserPatchModel, UserPostModel
+from ayon_server.entities.user import SECRET_USER_DATA_KEYS
 from ayon_server.events import EventStream
 from ayon_server.exceptions import (
     BadRequestException,
@@ -59,10 +59,8 @@ async def get_current_user(
     Use [GET] /api/profile instead, which returns the same information.
     """
 
-    payload = user.payload
+    payload = user.as_user(user)
     payload.ui_exposure_level = await user.get_ui_exposure_level()
-    if payload.data:
-        payload.data.pop("supportToken", None)
     return payload
 
 
@@ -72,32 +70,11 @@ async def get_current_user(
 
 
 @router.get("/{user_name}", response_model_exclude_none=True)
-async def get_user(
-    user: CurrentUser, user_name: UserName
-) -> UserModel | dict[str, Any]:
-    """
-    Return the current user information (based on the Authorization header).
-    This is used for a profile page as well as as an initial check to ensure
-    the user is still logged in.
-    """
+async def get_user(user: CurrentUser, user_name: UserName) -> UserModel:
+    """Return the user information visible to the current user."""
 
-    if user_name == user.name:
-        return user.as_user(user)
-
-    result = await UserEntity.load(user_name)
-
-    if user.is_manager:
-        for key in SECRET_USER_DATA_KEYS:
-            result.data.pop(key, None)
-        return result.payload
-
-    # Non-managers can only see basic info about other users
-    return {
-        "name": result.name,
-        "attrib": {
-            "fullName": result.attrib.fullName,
-        },
-    }
+    target = user if user_name == user.name else await UserEntity.load(user_name)
+    return target.as_user(user)
 
 
 class NewUserModel(UserPostModel):
