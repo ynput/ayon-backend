@@ -1,0 +1,90 @@
+"""Frame of an uploaded video used for the version thumbnail."""
+
+import io
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageStat
+
+from .conftest import TempProject
+
+pytestmark = pytest.mark.skipif(
+    not shutil.which("ffmpeg"), reason="ffmpeg is not available"
+)
+
+
+def make_video(path: Path) -> bytes:
+    """Encode a clip getting brighter from black (first) to white (last frame)"""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=96x54:r=25:d=4,geq=lum='N*255/99':cb=128:cr=128",
+            "-frames:v",
+            "100",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "2",
+            str(path),
+        ],
+        check=True,
+    )
+    return path.read_bytes()
+
+
+def upload(project: TempProject, video: bytes, **params: str) -> str:
+    """Upload the video to a new version, return the version id"""
+    product_id = project.create(
+        "product",
+        name=f"product_{uuid.uuid4().hex[:8]}",
+        folderId=project.create(
+            "folder",
+            name=f"folder_{uuid.uuid4().hex[:8]}",
+            folderType=project.folder_types[0],
+        ),
+        productType="review",
+    )
+    version_id = project.create("version", productId=product_id, version=1)
+    response = project.api.post(
+        f"/api/projects/{project.name}/versions/{version_id}/reviewables",
+        content=video,
+        params=params,
+        headers={"x-file-name": "review.mp4", "content-type": "video/mp4"},
+    )
+    assert response.status_code == 200, response.text
+    return version_id
+
+
+def thumbnail_brightness(project: TempProject, version_id: str) -> float:
+    response = project.api.get(
+        f"/api/projects/{project.name}/versions/{version_id}/thumbnail"
+    )
+    assert response.status_code == 200, response.text
+    image = Image.open(io.BytesIO(response.content)).convert("L")
+    return ImageStat.Stat(image).mean[0]
+
+
+def test_thumbnail_frame_from_anatomy(temp_project: TempProject, tmp_path: Path):
+    project = temp_project
+    video = make_video(tmp_path / "review.mp4")
+
+    anatomy_url = f"/api/projects/{project.name}/anatomy"
+    anatomy = project.api.get(anatomy_url).json()
+    anatomy["reviewables"]["thumbnail_duration_split"] = 1.0
+    assert project.api.post(anatomy_url, json=anatomy).status_code == 204
+
+    # the setting applies only to uploads asking for it (web interface)
+    default_version = upload(project, video)
+    applied_version = upload(project, video, applyThumbnailSettings="true")
+
+    assert thumbnail_brightness(project, default_version) < 30
+    assert thumbnail_brightness(project, applied_version) > 220
