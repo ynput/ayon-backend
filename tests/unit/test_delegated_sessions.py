@@ -22,7 +22,8 @@ IP_B = "2.2.2.2"
 @pytest.fixture(autouse=True)
 def fake_redis(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Replace Redis with a dict (keyed by namespace-key, like Redis)."""
-    store: dict[str, Any] = {}
+    # Empty server configuration: defaults come from ayonconfig
+    store: dict[str, Any] = {"server-config": "{}"}
 
     async def get(namespace: str, key: str) -> Any:
         return store.get(f"{namespace}-{key}")

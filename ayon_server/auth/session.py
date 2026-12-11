@@ -21,7 +21,12 @@ from ayon_server.logging import logger
 from ayon_server.models.attrib_values import STORED_VALUES_CONTEXT
 from ayon_server.types import Field, OPModel
 from ayon_server.utils import create_background_task, json_loads
-from ayon_server.utils.server import get_real_ip_from_request, is_internal_ip
+from ayon_server.utils.server import (
+    get_real_ip_from_request,
+    is_internal_ip,
+    is_same_ip_range,
+    parse_ip_ranges,
+)
 
 
 def hash_token(token: str) -> str:
@@ -197,10 +202,24 @@ class Session:
                 session.last_used = time.time()
                 await cls.store(session)
             else:
-                if not ayonconfig.disable_check_session_ip:
+                # Imported here: serverconfig imports entities, which import
+                # this module (circular import at module level)
+                from ayon_server.config.serverconfig import (
+                    get_authentication_config,
+                )
+
+                auth_config = await get_authentication_config()
+                if auth_config.check_session_ip:
                     real_ip = get_real_ip_from_request(request)
+                    allowed_ranges = parse_ip_ranges(
+                        auth_config.session_ip_allowed_ranges
+                    )
                     if not is_internal_ip(real_ip):
-                        if session.client_info.ip != real_ip:
+                        if session.client_info.ip != real_ip and not (
+                            is_same_ip_range(
+                                session.client_info.ip, real_ip, allowed_ranges
+                            )
+                        ):
                             r = f"Stored: {session.client_info.ip}, current: {real_ip}"
                             await cls.delete(token, f"Client IP mismatch: {r}")
                             return None
