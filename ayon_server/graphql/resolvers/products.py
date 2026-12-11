@@ -66,6 +66,12 @@ SORT_OPTIONS = {
     "status": "products.status",
     "createdAt": "products.created_at",
     "updatedAt": "products.updated_at",
+    "latestVersionCreatedAt": (
+        "COALESCE(latest_version.created_at, products.created_at)"
+    ),
+    "latestVersionUpdatedAt": (
+        "COALESCE(latest_version.updated_at, products.updated_at)"
+    ),
     "createdBy": "products.created_by",
     "updatedBy": "products.updated_by",
     "tags": "array_to_string(products.tags, '')",
@@ -653,6 +659,25 @@ async def get_products(
         )
         sql_columns.extend(folder_columns)
         sql_joins.extend(folder_joins)
+
+    if not {key.name for key in sort_keys}.isdisjoint(
+        ["latestVersionCreatedAt", "latestVersionUpdatedAt"]
+    ):
+        # Unlike the product itself, its latest version changes when
+        # versions are published. A lateral lookup per product uses the
+        # (product_id, version) index and only reads the matching products.
+        sql_joins.append(
+            f"""
+            LEFT JOIN LATERAL (
+                SELECT v.created_at, v.updated_at
+                FROM project_{project_name}.versions AS v
+                WHERE v.product_id = products.id
+                AND v.version >= 0
+                ORDER BY v.version DESC
+                LIMIT 1
+            ) AS latest_version ON TRUE
+            """
+        )
 
     #
     # Pagination
