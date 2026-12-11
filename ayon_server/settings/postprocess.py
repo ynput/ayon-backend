@@ -22,7 +22,7 @@ from ayon_server.utils import maybe_run_async
 
 def populate_schema_defaults(
     schema: dict[str, Any],
-    model: type[BaseSettingsModel],
+    model: type[BaseModel],
 ) -> None:
     definitions = {
         **schema.get("$defs", {}),
@@ -95,8 +95,8 @@ def populate_schema_defaults(
 
     def populate(
         node: dict[str, Any],
-        current_model: type[BaseSettingsModel],
-        stack: frozenset[type[BaseSettingsModel]] = frozenset(),
+        current_model: type[BaseModel],
+        stack: frozenset[type[BaseModel]] = frozenset(),
     ) -> None:
         # a self-referencing model points back to a definition already populated
         if current_model in stack:
@@ -238,19 +238,21 @@ async def postprocess_settings_schema(  # noqa
     """Post-process exported JSON schema.
 
     Apply custom attributes to the settings schema.
-    That includes layout, custom widgets, enumerators and
-    grouping.
+    That includes defaults (top level only, it covers nested
+    models), layout, custom widgets, enumerators and grouping.
 
     We use this instead of pydantic schema_extra classmethod,
     because we need to support async functions passed to
     enum_resolver argument.
 
-    It is called (and only used) in .../schema requests for
-    addon settings and anatomy presets.
+    It is used by the .../schema endpoints of settings-like models.
     """
 
     if context is None:
         context = {}
+
+    if is_top_level:
+        populate_schema_defaults(schema, model)
 
     # Plain models (e.g. the project attributes) are not groups
     is_group = getattr(model.__private_attributes__.get("_isGroup"), "default", False)

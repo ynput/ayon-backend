@@ -1,4 +1,3 @@
-import copy
 from typing import Any
 
 from fastapi import Query
@@ -20,10 +19,7 @@ from ayon_server.logging import logger
 from ayon_server.models.field_info import format_validation_errors
 from ayon_server.settings import BaseSettingsModel
 from ayon_server.settings.overrides import extract_overrides, list_overrides
-from ayon_server.settings.postprocess import (
-    populate_schema_defaults,
-    postprocess_settings_schema,
-)
+from ayon_server.settings.postprocess import postprocess_settings_schema
 from ayon_server.settings.set_addon_settings import set_addon_settings
 
 from .common import (
@@ -64,8 +60,7 @@ async def get_addon_project_settings_schema(
         "user_name": user.name,
     }
 
-    schema = copy.deepcopy(model.model_json_schema())
-    populate_schema_defaults(schema, model)
+    schema = model.model_json_schema()
     await postprocess_settings_schema(schema, model, context=context)
     schema["title"] = addon.friendly_name
     return schema

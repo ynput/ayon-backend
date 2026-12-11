@@ -1,4 +1,3 @@
-import copy
 from typing import Annotated, Any
 
 from fastapi import APIRouter
@@ -14,10 +13,7 @@ from ayon_server.exceptions import (
 from ayon_server.lib.postgres import Postgres
 from ayon_server.settings.anatomy import Anatomy
 from ayon_server.settings.json_schema import SettingsJsonSchemaGenerator
-from ayon_server.settings.postprocess import (
-    populate_schema_defaults,
-    postprocess_settings_schema,
-)
+from ayon_server.settings.postprocess import postprocess_settings_schema
 from ayon_server.types import Field, OPModel
 
 router = APIRouter(tags=["Anatomy"], prefix="/anatomy")
@@ -50,9 +46,7 @@ async def get_anatomy_schema(user: CurrentUser) -> dict[str, Any]:
     The schema is used to display the anatomy preset editor form.
     """
 
-    # deepcopy: model_json_schema() is cached and we modify the result
-    schema = copy.deepcopy(Anatomy.model_json_schema())
-    populate_schema_defaults(schema, Anatomy)
+    schema = Anatomy.model_json_schema()
     await postprocess_settings_schema(schema, Anatomy)
 
     # Project attributes are configured at runtime, so their form

@@ -1,4 +1,3 @@
-import copy
 from typing import Any
 
 from pydantic import ValidationError
@@ -10,10 +9,7 @@ from ayon_server.exceptions import BadRequestException, NotFoundException
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.models.field_info import format_validation_errors
-from ayon_server.settings.postprocess import (
-    populate_schema_defaults,
-    postprocess_settings_schema,
-)
+from ayon_server.settings.postprocess import postprocess_settings_schema
 
 from .router import router
 
@@ -35,8 +31,7 @@ async def get_addon_site_settings_schema(
         logger.error(f"No site settings schema for addon {addon_name}")
         return {}
 
-    schema = copy.deepcopy(model.model_json_schema())
-    populate_schema_defaults(schema, model)
+    schema = model.model_json_schema()
     context = {
         "addon": addon,
         "user_name": user.name,
