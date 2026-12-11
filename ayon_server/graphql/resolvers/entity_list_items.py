@@ -238,8 +238,7 @@ async def get_entity_list_items(
     #
 
     if fields.any_endswith("latestComments"):
-        # Per row, not a CTE: a CTE ranks every comment of the entity type
-        # in the project, however few items the page has
+        # Correlated subquery: only the comments of the page's items are read
         comments = latest_comments_sql(project_name, entity_type, "e.id")
         sql_columns.append(f"{comments} AS _entity_latest_comments")
 

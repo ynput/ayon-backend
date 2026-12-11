@@ -62,7 +62,7 @@ def get_addon_info_from_package_py(manifest_data: str) -> AddonZipInfo:
     except Exception:
         log_traceback()
         raise UnsupportedAddonException("Error parsing package.py")
-    # addons declare the server requirement as `ayon_server_version`
+    # `ayon_server_version` is the current name, `ayon_version` the older one
     requirement = namespace.get("ayon_server_version") or namespace.get("ayon_version")
     extracted_values = {
         "name": namespace.get("name"),

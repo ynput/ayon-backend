@@ -3,13 +3,13 @@
 Running the queries is tested in tests/api/test_latest_versions.py
 """
 
-import json
 from typing import Any
 
 import pytest
 
 from ayon_server.graphql.resolvers.common import EntityVisibility
 from ayon_server.graphql.resolvers.versions import active_candidate_condition
+from ayon_server.sqlfilter import QueryFilter
 
 
 def condition(
@@ -19,7 +19,7 @@ def condition(
 ) -> str | None:
     """Return the candidate condition for alias 'c', None if there is none."""
     result = active_candidate_condition(
-        ids, visibility, json.dumps(filter) if filter else None
+        ids, visibility, QueryFilter(**filter) if filter else None
     )
     return result("c") if result else None
 

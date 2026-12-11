@@ -141,7 +141,7 @@ def _filter_active_conditions(fq: QueryFilter) -> list[QueryCondition]:
 def active_candidate_condition(
     ids: list[str] | None,
     visibility: EntityVisibility,
-    filter: str | None,
+    filter: QueryFilter | None,
 ) -> CandidateCondition | None:
     """Limit the latest / latest done / hero candidates by active state.
 
@@ -171,8 +171,7 @@ def active_candidate_condition(
             )
 
     if filter:
-        fq = QueryFilter(**json.loads(filter))
-        if active_conditions := _filter_active_conditions(fq):
+        if active_conditions := _filter_active_conditions(filter):
             conditions.append(
                 lambda alias: " AND ".join(
                     build_condition(c, column_whitelist=["active"], table_prefix=alias)
@@ -490,11 +489,13 @@ async def get_versions(
     sql_cte = []
     sql_conditions = []
 
+    filter_query = QueryFilter(**json.loads(filter)) if filter else None
+
     # latestOnly / featuredOnly / isLatest pick the versions of the active
     # state the query asks for (visibility or 'active' in the filter)
     joins = Joins(
         project_name,
-        active_candidate_condition(ids, visibility, filter),
+        active_candidate_condition(ids, visibility, filter_query),
     )
     # products is unconditional in both roles: it is the root every
     # folder-side join hangs off (they all match on products.folder_id)
@@ -763,7 +764,7 @@ async def get_versions(
     # Filter
     #
 
-    if filter:
+    if filter_query:
         column_whitelist = [
             "id",
             "version",
@@ -787,10 +788,8 @@ async def get_versions(
             "hero_version_id",
         ]
 
-        fdata = json.loads(filter)
-        fq = QueryFilter(**fdata)
         if fcond := build_filter(
-            fq,
+            filter_query,
             column_whitelist=column_whitelist,
             table_prefix="versions",
             column_map={
@@ -799,7 +798,7 @@ async def get_versions(
             },
         ):
             sql_conditions.append(fcond)
-            for column in filter_columns(fq):
+            for column in filter_columns(filter_query):
                 if source := FILTER_COLUMN_SOURCES.get(column):
                     joins.for_filter(source[1])
 

@@ -11,7 +11,6 @@ from ayon_server.exceptions import (
 )
 from ayon_server.helpers.cloud import CloudUtils
 from ayon_server.lib.postgres import Postgres
-from ayon_server.utils.semver import is_compatible_version
 from ayon_server.version import __version__ as ayon_version
 
 
@@ -83,9 +82,3 @@ async def get_local_production_addon_versions() -> dict[str, str]:
         return {}
 
     return res[0]["addons"] or {}
-
-
-def is_compatible(requirement: str | None = None) -> bool:
-    if requirement is None:
-        return True
-    return is_compatible_version(ayon_version, requirement)

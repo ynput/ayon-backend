@@ -176,7 +176,8 @@ class EntityListItemEdge(BaseEdge):
             if folder_path and not access_checker[folder_path]:
                 logger.trace(f"Access denied for {folder_path}")
                 node_access_forbidden = True
-                # The cursor has the entity's values the list is sorted by
+                # Its sort values would leak the hidden entity's data:
+                # the cursor refers to the item by ID instead
                 cursor = encode_row_cursor(record["id"])
 
         return cls(

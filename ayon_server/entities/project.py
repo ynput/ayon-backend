@@ -350,11 +350,9 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         await ensure_required_project_link_types(project_name, link_types)
 
         if for_update:
-            # we're inside the caller's transaction, which may still roll back
-            # (including the backfill above) - don't publish uncommitted data,
-            # just drop the cache and let the next regular load repopulate it.
-            # After the commit: dropped earlier, a concurrent load would
-            # cache the project as it was before the transaction
+            # Inside the caller's transaction, which may still roll back
+            # (including the backfill above): don't cache uncommitted data,
+            # drop the cache after the commit so the next load repopulates it
             await Postgres.on_commit(lambda: Redis.delete("project-data", project_name))
         else:
             await Redis.set_json("project-data", project_name, payload, ttl=3600)

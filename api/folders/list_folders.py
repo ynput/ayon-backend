@@ -211,9 +211,9 @@ async def get_folder_list(
     # several megabytes in size, so we need to be careful  not to block other
     # requests while fetching the list and processing the result.
     #
-    # Folder list is cached in redis as the gzipped JSON we return (with and
-    # without the attributes). Users who can read all folders get it as it is,
-    # for others it is parsed to filter out the folders they cannot access.
+    # Folder list is cached in redis as the gzipped response (see hierarchy_cache).
+    # Users who can read all folders get it as it is, for others it is parsed
+    # to filter out the folders they cannot access.
 
     if user.is_guest:
         # We allow access to this endpoint for guest users
