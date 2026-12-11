@@ -9,6 +9,7 @@ from ayon_server.api.dependencies import (
 )
 from ayon_server.entities.version import VersionEntity
 from ayon_server.files import Storages
+from ayon_server.helpers.anatomy import get_project_anatomy
 from ayon_server.reviewables.create_reviewable import create_reviewable
 from ayon_server.reviewables.models import ReviewableModel
 from ayon_server.utils import create_uuid
@@ -25,11 +26,22 @@ async def upload_reviewable(
     x_file_name: XFileName,
     content_type: XContentType,
     label: str | None = Query(None, description="Label", alias="label"),
+    apply_thumbnail_settings: bool = Query(
+        False,
+        description="Create the thumbnail from the video frame selected "
+        "in the project anatomy (reviewables). The first frame is used otherwise.",
+        alias="applyThumbnailSettings",
+    ),
 ) -> ReviewableModel:
     """Uploads a reviewable for a given version."""
 
     version = await VersionEntity.load(project_name, version_id)
     await version.ensure_create_access(user)
+
+    duration_split = None
+    if apply_thumbnail_settings:
+        anatomy = await get_project_anatomy(project_name)
+        duration_split = anatomy.reviewables.thumbnail_duration_split
 
     file_id = create_uuid()
     content_disposition = f'inline; filename="{x_file_name}"'
@@ -51,4 +63,5 @@ async def upload_reviewable(
         activity_id=None,
         content_type=content_type,
         user_name=user.name,
+        duration_split=duration_split,
     )

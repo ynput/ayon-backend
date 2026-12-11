@@ -1,0 +1,58 @@
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from ayon_server.helpers.preview import create_thumbnail_at, get_thumbnail_timestamp
+
+VIDEO = {"duration": 10.0, "frameRate": 25.0}
+
+
+class TestGetThumbnailTimestamp:
+    @pytest.mark.parametrize(
+        "split, expected",
+        [(0.5, 5.0), (0.25, 2.5), (1.0, 10.0 - 1 / 25)],
+    )
+    def test_position(self, split, expected):
+        assert get_thumbnail_timestamp(VIDEO, split) == pytest.approx(expected)
+
+    @pytest.mark.parametrize(
+        "media_info",
+        [
+            VIDEO | {"duration": 0.0},  # image
+            VIDEO | {"duration": 0.05},  # very short video
+            {},  # unknown (no media info)
+        ],
+    )
+    def test_first_frame_without_duration(self, media_info):
+        assert get_thumbnail_timestamp(media_info, 0.5) is None
+
+    def test_first_frame_for_zero_split(self):
+        assert get_thumbnail_timestamp(VIDEO, 0.0) is None
+
+    def test_unknown_frame_rate(self):
+        assert get_thumbnail_timestamp({"duration": 10.0}, 1.0) == 10.0
+
+
+class TestCreateThumbnailAt:
+    def run(self, timestamp, side_effect):
+        mock = AsyncMock(side_effect=side_effect)
+        with patch("ayon_server.helpers.preview.create_video_thumbnail", mock):
+            result = asyncio.run(create_thumbnail_at("video.mp4", timestamp))
+        return result, [call.kwargs.get("timestamp") for call in mock.call_args_list]
+
+    def test_uses_timestamp(self):
+        result, timestamps = self.run(5.0, [b"frame"])
+        assert result == b"frame"
+        assert timestamps == [5.0]
+
+    def test_first_frame_without_timestamp(self):
+        result, timestamps = self.run(None, [b"first"])
+        assert result == b"first"
+        assert timestamps == [None]
+
+    @pytest.mark.parametrize("failure", [b"", RuntimeError("ffmpeg failed")])
+    def test_falls_back_to_first_frame(self, failure):
+        result, timestamps = self.run(5.0, [failure, b"first"])
+        assert result == b"first"
+        assert timestamps == [5.0, None]

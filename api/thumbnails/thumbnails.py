@@ -1,3 +1,5 @@
+import os
+
 from fastapi import APIRouter, Query, Request, Response
 
 from ayon_server.api.dependencies import (
@@ -19,11 +21,13 @@ from ayon_server.entities.user import UserEntity
 from ayon_server.entities.version import VersionEntity
 from ayon_server.entities.workfile import WorkfileEntity
 from ayon_server.exceptions import (
+    BadRequestException,
     ForbiddenException,
     NotFoundException,
 )
 from ayon_server.files import Storages
 from ayon_server.helpers.filmstrip import FilmstripModel, get_entity_filmstrip
+from ayon_server.helpers.preview import create_video_thumbnail
 from ayon_server.helpers.project_list import get_project_info
 from ayon_server.helpers.thumbnails import (
     PlaceholderOption,
@@ -360,6 +364,56 @@ async def create_version_thumbnail(
         thumbnail_id=thumbnail_id,
         payload=payload,
         mime=content_type,
+        user_name=user.name,
+        entity=version,
+    )
+    return CreateThumbnailResponseModel(
+        id=thumbnail_id,
+        affected_entities=affected_entities,
+    )
+
+
+class VersionThumbnailFromFileRequestModel(OPModel):
+    file_id: str = Field(..., title="Video file ID", min_length=32, max_length=36)
+    timestamp: float = Field(0.0, title="Time of the frame in seconds", ge=0)
+
+
+@router.post("/projects/{project_name}/versions/{version_id}/thumbnail/fromFile")
+async def create_version_thumbnail_from_file(
+    payload: VersionThumbnailFromFileRequestModel,
+    user: CurrentUser,
+    project_name: ProjectName,
+    version_id: VersionID,
+) -> CreateThumbnailResponseModel:
+    """Set the version thumbnail from a frame of a video file (reviewable)."""
+    version = await VersionEntity.load(project_name, version_id)
+    await version.ensure_update_access(user)
+
+    file_id = payload.file_id.replace("-", "")
+    storage = await Storages.project(project_name)
+    if storage.storage_type == "local":
+        path = await storage.get_path(file_id)
+        if not os.path.isfile(path):
+            raise NotFoundException("File not found")
+    elif storage.storage_type == "s3":
+        path = await storage.get_signed_url(file_id)
+    else:
+        raise BadRequestException("File storage is not supported")
+
+    try:
+        frame = await create_video_thumbnail(
+            path, timestamp=payload.timestamp, thumbnail=False
+        )
+    except Exception as e:
+        logger.error(f"Failed to extract frame from {project_name}/{file_id}: {e}")
+        raise NotFoundException("No frame available at the given time")
+
+    thumbnail_id = EntityID.create()
+    affected_entities = await store_thumbnail(
+        project_name=project_name,
+        thumbnail_id=thumbnail_id,
+        payload=frame,
+        mime="image/jpeg",
         user_name=user.name,
         entity=version,
     )

@@ -3,6 +3,7 @@ __all__ = [
     "EntityNaming",
     "FolderType",
     "LinkType",
+    "Reviewables",
     "Root",
     "Status",
     "Tag",
@@ -23,6 +24,7 @@ from ayon_server.settings.anatomy.entity_naming import EntityNaming
 from ayon_server.settings.anatomy.folder_types import FolderType, default_folder_types
 from ayon_server.settings.anatomy.link_types import LinkType, default_link_types
 from ayon_server.settings.anatomy.product_base_types import ProductBaseTypes
+from ayon_server.settings.anatomy.reviewables import Reviewables
 from ayon_server.settings.anatomy.roots import Root, default_roots
 from ayon_server.settings.anatomy.statuses import Status, default_statuses
 from ayon_server.settings.anatomy.tags import Tag, default_tags
@@ -109,6 +111,12 @@ class Anatomy(BaseSettingsModel):
     product_base_types: ProductBaseTypes = SettingsField(
         title="Product Types",
         default_factory=lambda: ProductBaseTypes(),  # type: ignore
+    )
+
+    reviewables: Reviewables = SettingsField(
+        default_factory=Reviewables,
+        title="Reviewables",
+        description="Settings of reviewables uploaded in the web interface",
     )
 
     @field_validator("attributes")
