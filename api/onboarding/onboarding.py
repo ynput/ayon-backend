@@ -81,7 +81,7 @@ async def create_first_admin(
     return LoginResponseModel(
         detail=f"Logged in as {session.user.name}",
         token=session.token,
-        user=session.user,
+        user=session.user_entity.as_user(session.user_entity),
     )
 
 

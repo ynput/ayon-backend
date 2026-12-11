@@ -61,6 +61,7 @@ def test_manager_cannot_become_admin(api: httpx.Client) -> None:
             json={"name": manager, "password": password},
         )
         assert response.status_code == 200, response.text
+        assert set(response.json()["user"].get("data", {})).isdisjoint(SECRETS)
         headers = {"Authorization": f"Bearer {response.json()['token']}"}
         with httpx.Client(base_url=api.base_url, headers=headers) as client:
             # Creating an admin (or service) user
