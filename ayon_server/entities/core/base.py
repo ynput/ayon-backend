@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, Generic, Optional, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
-from ayon_server.entities.core.attrib import resolve_attrib
+from ayon_server.entities.core.attrib import attribute_library, resolve_attrib
 from ayon_server.entities.core.patch import apply_patch
 from ayon_server.entities.models import ModelSet
 from ayon_server.entities.models.attrib import validate_attrib
@@ -189,8 +189,14 @@ class BaseEntity(Generic[ModelT]):
                         + list(calculated_attributes or [])
                     )
                     writable_fields = perms.attrib_write.fields + ALWAYS_WRITABLE_FIELDS
+                    defaults = attribute_library.not_inherited_defaults(
+                        self.entity_type
+                    )
                     for attr, val in pattr.items():
-                        if getattr(self.attrib, attr) == val:
+                        current = getattr(self.attrib, attr)
+                        if attr in defaults and attr not in self.own_attrib:
+                            current = None  # setting the default would store it
+                        if current == val:
                             continue
                         if attr not in writable_attrs:
                             raise ForbiddenException(

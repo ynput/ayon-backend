@@ -8,6 +8,7 @@ from fastapi import Query, Response
 
 from ayon_server.access.utils import AccessChecker
 from ayon_server.api.dependencies import AllowGuests, CurrentUser, ProjectName
+from ayon_server.entities.core.attrib import attribute_library
 from ayon_server.helpers.hierarchy_cache import rebuild_hierarchy_cache
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
@@ -129,8 +130,25 @@ class FolderListLoader:
                 camelize_memo[src] = camelize(src)
             return camelize_memo[src]
 
+        # Attributes, which folders do not inherit, have their own value
+        # or the default (as in resolve_attrib). The cache holds the stored
+        # values only, so a changed attribute definition does not need a rebuild.
+        defaults = attribute_library.not_inherited_defaults("folder")
+
         def process_record(record: dict[str, Any]) -> dict[str, Any]:
-            return {camelize_memoized(k): v for k, v in record.items()}
+            result = {camelize_memoized(k): v for k, v in record.items()}
+            if defaults:
+                attrib = result["attrib"]
+                own = result["ownAttrib"]
+                result["attrib"] = {
+                    **attrib,
+                    **{
+                        k: v
+                        for k, v in defaults.items()
+                        if k not in own or attrib.get(k) is None
+                    },
+                }
+            return result
 
         entities_data = await Redis.get("project-folders", project_name)
         if entities_data is None:

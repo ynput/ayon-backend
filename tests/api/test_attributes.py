@@ -242,3 +242,79 @@ def test_activity_rejects_project_entity_type(api, project_name):
     assert not result["success"]
     assert result["status"] == 400
     assert "Invalid entity type" in result["detail"]
+
+
+def test_default_of_not_inherited_attribute(api, graphql, temp_project):
+    """Folders and tasks return the default of an attribute they do not inherit"""
+    name = f"apiTest{uuid.uuid4().hex[:8]}"
+    payload = {
+        "position": 999,
+        # without project scope, a default-only change does not rebuild
+        # the cached folder list (it must not need to)
+        "scope": ["folder", "task"],
+        "data": {
+            "type": "integer",
+            "title": "API test",
+            "default": 42,
+            "inherit": False,
+        },
+    }
+    project = temp_project.name
+
+    def check(entity_type: str, entity_id: str, expected: int, own: bool) -> None:
+        rest = temp_project.get(entity_type, entity_id)
+        assert rest["attrib"].get(name) == expected, rest["attrib"]
+        assert (name in rest["ownAttrib"]) is own
+        names = json.dumps([name])
+        node = graphql(
+            f'{{ project(name: "{project}") {{ {entity_type}(id: "{entity_id}") '
+            f"{{ attrib(names: {names}) allAttrib ownAttrib }} }} }}"
+        )["project"][entity_type]
+        assert node["attrib"][name] == expected
+        assert json.loads(node["allAttrib"]).get(name) == expected
+        assert (name in node["ownAttrib"]) is own
+        if entity_type == "folder":
+            # the folder list (Overview, hierarchy) is served from a cache
+            url = f"/api/projects/{project}/folders?attrib=true"
+            response = api.get(url)
+            assert response.status_code == 200, response.text
+            item = next(f for f in response.json()["folders"] if f["id"] == entity_id)
+            assert item["attrib"].get(name) == expected, item["attrib"]
+            assert (name in item["ownAttrib"]) is own
+
+    def patch(entity_type: str, entity_id: str, data: dict[str, Any]) -> None:
+        url = f"/api/projects/{project}/{entity_type}s/{entity_id}"
+        response = api.patch(url, json=data)
+        assert response.status_code == 204, response.text
+
+    assert api.put(f"/api/attributes/{name}", json=payload).status_code == 204
+    try:
+        folder_id = temp_project.create(
+            "folder", name="defaults", folderType=temp_project.folder_types[0]
+        )
+        task_id = temp_project.create(
+            "task",
+            name="defaults",
+            taskType=temp_project.task_types[0],
+            folderId=folder_id,
+        )
+        check("folder", folder_id, 42, own=False)
+        check("task", task_id, 42, own=False)
+
+        # an own value wins, and it is not inherited
+        patch("folder", folder_id, {"attrib": {name: 5}})
+        check("folder", folder_id, 5, own=True)
+        check("task", task_id, 42, own=False)
+
+        # without the own value, the default is back (and it is not stored)
+        patch("folder", folder_id, {"attrib": {name: None}})
+        patch("folder", folder_id, {"label": "Defaults"})
+        check("folder", folder_id, 42, own=False)
+
+        # a changed definition is used at once, also by the cached folder list
+        payload["data"]["default"] = 7
+        assert api.put(f"/api/attributes/{name}", json=payload).status_code == 204
+        check("folder", folder_id, 7, own=False)
+        check("task", task_id, 7, own=False)
+    finally:
+        assert api.delete(f"/api/attributes/{name}").status_code == 204
