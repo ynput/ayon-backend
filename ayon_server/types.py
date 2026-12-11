@@ -21,6 +21,8 @@ from ayon_server.utils import camelize  # backwards compatibility
 #
 
 Platform = Literal["windows", "linux", "darwin"]
+# CPU architecture of desktop installers and dependency packages
+Arch = Literal["x86_64", "arm64"]
 ClientType = Literal["web", "desktop"]
 SimpleValue = str | int | float | bool
 
@@ -95,6 +97,9 @@ API_KEY_REGEX = r"^[a-zA-Z0-9\-]*$"
 ADDON_NAME_REGEX = r"^[a-zA-Z0-9_][a-zA-Z0-9_\.\-]*[a-zA-Z0-9_]$"
 SEMVER_REGEX = r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"  # noqa: E501
 EMAIL_REGEX = r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$"
+
+# {platform}[-{distro}][-{arch}] (see ayon_server.helpers.platform_tags)
+PLATFORM_TAG_REGEX = r"^(windows|linux|darwin)(-[a-z0-9]+)?(-(x86_64|arm64))?$"
 
 
 def validate_name(name: str, regex: str = NAME_REGEX) -> str:
