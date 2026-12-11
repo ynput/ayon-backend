@@ -14,8 +14,9 @@ from ayon_server.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+from ayon_server.helpers.platform_tags import is_compatible_with_platform_tag
 from ayon_server.installer.common import (
-    list_dependency_packages,
+    list_dependency_package_manifests,
     list_installer_versions,
 )
 from ayon_server.lib.postgres import Postgres
@@ -321,16 +322,26 @@ async def update_bundle(
 
         dependency_packages = dict(stored_data.dependency_packages.root)
         if dependency_packages:
-            existing_dependency_packages = await list_dependency_packages()
-            for platform, filename in list(dependency_packages.items()):
+            existing_dependency_packages = await list_dependency_package_manifests()
+            for platform_tag, filename in list(dependency_packages.items()):
                 if filename is None:
                     continue
-                if filename not in existing_dependency_packages.get(platform, []):
+                package = existing_dependency_packages.get(filename)
+                if package is None:
                     logger.warning(
                         f"Dependency package {filename} does not exist, "
                         f"removing from bundle {bundle_name}"
                     )
-                    dependency_packages.pop(platform)
+                    dependency_packages.pop(platform_tag)
+                elif not is_compatible_with_platform_tag(
+                    platform_tag, package.platform, package.distro, package.arch
+                ):
+                    logger.warning(
+                        f"Dependency package {filename} ({package.platform_tag}) "
+                        f"is not compatible with {platform_tag}, "
+                        f"removing from bundle {bundle_name}"
+                    )
+                    dependency_packages.pop(platform_tag)
 
         bundle = BundleModel(
             name=row["name"],

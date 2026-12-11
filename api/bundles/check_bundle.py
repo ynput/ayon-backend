@@ -1,5 +1,5 @@
 import re
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 import semver
 
@@ -7,7 +7,11 @@ from api.desktop.deps import get_manifest
 from api.desktop.installers import get_installers
 from ayon_server.addons.library import AddonLibrary
 from ayon_server.exceptions import NotFoundException
-from ayon_server.types import Field, OPModel
+from ayon_server.helpers.platform_tags import (
+    is_compatible_with_platform_tag,
+    parse_platform_tag,
+)
+from ayon_server.types import Field, OPModel, Platform
 from ayon_server.version import __version__ as ayon_version
 
 from .models import BundleModel
@@ -236,15 +240,15 @@ async def check_bundle(
             )
         else:
             # check pythons in all packages
-            for platform, filename in bundle.dependency_packages.root.items():
+            for platform_tag, filename in bundle.dependency_packages.root.items():
                 if not filename:
                     continue
 
-                package_issue = await _validate_python_package_compatibility(
-                    bundle, platform, filename
+                issues.extend(
+                    await _validate_python_package_compatibility(
+                        bundle, platform_tag, filename
+                    )
                 )
-                if package_issue:
-                    issues.append(package_issue)
 
     has_errors = any(issue.severity == "error" for issue in issues)
     return CheckBundleResponseModel(success=not has_errors, issues=issues)
@@ -252,44 +256,109 @@ async def check_bundle(
 
 async def _validate_python_package_compatibility(
     bundle: BundleModel,
-    platform_name: Literal["windows", "linux", "darwin"],
+    platform_tag: str,
     package_filename: str,
-) -> BundleIssueModel | None:
-    """Validates a single package's Python compatibility against the installer.
+) -> list[BundleIssueModel]:
+    """Validates a single package's Python compatibility against the installers.
 
-    Returns a BundleIssueModel if an issue is found, otherwise None.
+    The package is compared with all installers of the bundle installer
+    version, which may be used together with it: installers of the
+    platform, whose distro and arch do not conflict with the platform tag.
+
+    Returns a list of found issues.
     """
     try:
         manifest = await get_manifest(package_filename)
     except Exception:
-        return BundleIssueModel(
-            severity="error",
-            addon=None,
-            message=f"Dependency package '{package_filename}' "
-            f"manifest could not be loaded.",
-            required_addon=None,
-        )
+        return [
+            BundleIssueModel(
+                severity="error",
+                addon=None,
+                message=f"Dependency package '{package_filename}' "
+                f"manifest could not be loaded.",
+                required_addon=None,
+            )
+        ]
+
+    if not is_compatible_with_platform_tag(
+        platform_tag, manifest.platform, manifest.distro, manifest.arch
+    ):
+        return [
+            BundleIssueModel(
+                severity="error",
+                addon=None,
+                message=(
+                    f"Dependency package '{package_filename}' is built for "
+                    f"'{manifest.platform_tag}' and cannot be used "
+                    f"for '{platform_tag}'."
+                ),
+                required_addon=None,
+            )
+        ]
 
     package_python_version = manifest.python_version
     if not package_python_version:
-        return None
+        return []
 
-    # 2. Fetch and validate installer
-    installer_list = await get_installers(bundle.installer_version, platform_name)
-    if not installer_list or len(installer_list.installers) != 1:
-        num_found = len(installer_list.installers) if installer_list else 0
-        return BundleIssueModel(
-            severity="error",
-            addon=None,
-            message=(
-                f"Found {num_found} installers for {bundle.name} "
-                f"on platform {platform_name}, expected 1."
-            ),
-            required_addon=None,
+    # 2. Fetch and validate installers
+    if not bundle.installer_version:
+        return [
+            BundleIssueModel(
+                severity="error",
+                addon=None,
+                message=(
+                    f"Bundle {bundle.name} has no installer to validate "
+                    f"dependency package '{package_filename}' with."
+                ),
+                required_addon=None,
+            )
+        ]
+
+    tag_info = parse_platform_tag(platform_tag)
+    installer_list = await get_installers(
+        bundle.installer_version,
+        cast(Platform, tag_info.platform),
+    )
+    installers = [
+        installer
+        for installer in installer_list.installers
+        if is_compatible_with_platform_tag(
+            platform_tag, installer.platform, installer.distro, installer.arch
         )
+    ]
+    if not installers:
+        return [
+            BundleIssueModel(
+                severity="error",
+                addon=None,
+                message=(
+                    f"No installer {bundle.installer_version} found "
+                    f"for {bundle.name} on platform '{platform_tag}'."
+                ),
+                required_addon=None,
+            )
+        ]
 
-    installer = installer_list.installers[0]
-    installer_python_version = installer.python_version
+    issues: list[BundleIssueModel] = []
+    for installer in installers:
+        if issue := _compare_python_versions(
+            package_filename,
+            package_python_version,
+            platform_tag,
+            installer.filename,
+            installer.python_version,
+        ):
+            issues.append(issue)
+    return issues
+
+
+def _compare_python_versions(
+    package_filename: str,
+    package_python_version: str,
+    platform_tag: str,
+    installer_filename: str,
+    installer_python_version: str | None,
+) -> BundleIssueModel | None:
     if not installer_python_version:
         return None
 
@@ -304,7 +373,7 @@ async def _validate_python_package_compatibility(
             message=(
                 f"Unable to compare Python versions of dependency package "
                 f"'{package_filename}' ({package_python_version}) and installer "
-                f"'{installer.filename}' ({installer_python_version})."
+                f"'{installer_filename}' ({installer_python_version})."
             ),
             required_addon=None,
         )
@@ -315,9 +384,9 @@ async def _validate_python_package_compatibility(
         severity="error",
         addon=None,
         message=(
-            f"Dependency package '{package_filename}' on '{platform_name}' "
+            f"Dependency package '{package_filename}' on '{platform_tag}' "
             f"requires Python {package_python_version}, "
-            f"but installer '{installer.filename}' uses {installer_python_version}."
+            f"but installer '{installer_filename}' uses {installer_python_version}."
         ),
         required_addon=None,
     )

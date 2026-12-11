@@ -1,9 +1,13 @@
 import asyncio
 import os
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 
 from ayon_server.exceptions import AyonException
-from ayon_server.types import Platform
+from ayon_server.helpers.platform_tags import (
+    PLATFORMS,
+    is_compatible_with_platform_tag,
+)
+from ayon_server.installer.models import BasePackageModel
 from ayon_server.utils.json import json_loads
 
 
@@ -36,37 +40,61 @@ def iter_names(directory: str) -> Generator[str]:
         yield filename[:-5]
 
 
-def _list_dependency_packages() -> dict[Platform, list[str]]:
-    """List all downloaded dependency packages."""
+def _list_dependency_package_manifests() -> dict[str, BasePackageModel]:
+    """Load manifests of all dependency packages (filename: manifest)."""
 
     desktop_dir = get_desktop_dir("dependency_packages", for_writing=False)
 
-    result: dict[Platform, list[str]] = {
-        "windows": [],
-        "linux": [],
-        "darwin": [],
-    }
+    result: dict[str, BasePackageModel] = {}
     for mname in iter_names("dependency_packages"):
         mpath = os.path.join(desktop_dir, mname + ".json")
         with open(mpath) as f:
             try:
                 data = json_loads(f.read())
+                manifest = BasePackageModel.model_validate(data)
             except Exception:
                 continue
-
-        platform = data.get("platform")
-        filename = data.get("filename")
-        if platform and filename and platform in result:
-            result[platform].append(filename)
-
-    for platform in result:
-        result[platform].sort(reverse=True)
+        result[manifest.filename] = manifest
     return result
 
 
-async def list_dependency_packages() -> dict[Platform, list[str]]:
-    """Async wrapper for listing dependency packages."""
-    return await asyncio.to_thread(_list_dependency_packages)
+async def list_dependency_package_manifests() -> dict[str, BasePackageModel]:
+    """Async wrapper for loading dependency package manifests."""
+    return await asyncio.to_thread(_list_dependency_package_manifests)
+
+
+def get_dependency_package_options(
+    manifests: Iterable[BasePackageModel],
+) -> dict[str, list[str]]:
+    """Return filenames of dependency packages usable for each platform tag.
+
+    Plain platforms (generic fallbacks) list all packages of the platform,
+    tags of the existing package variants list compatible packages.
+    """
+    manifests = list(manifests)
+    tags: dict[str, None] = dict.fromkeys(PLATFORMS)
+    for manifest in sorted(manifests, key=lambda m: m.platform_tag):
+        tags[manifest.platform_tag] = None
+
+    result: dict[str, list[str]] = {}
+    for tag in tags:
+        result[tag] = sorted(
+            (
+                manifest.filename
+                for manifest in manifests
+                if is_compatible_with_platform_tag(
+                    tag, manifest.platform, manifest.distro, manifest.arch
+                )
+            ),
+            reverse=True,
+        )
+    return result
+
+
+async def list_dependency_packages() -> dict[str, list[str]]:
+    """List filenames of downloaded dependency packages by platform tag."""
+    manifests = await list_dependency_package_manifests()
+    return get_dependency_package_options(manifests.values())
 
 
 def _list_installer_versions() -> list[str]:
