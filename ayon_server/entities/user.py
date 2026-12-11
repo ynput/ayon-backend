@@ -89,7 +89,10 @@ async def validate_access_groups(user_data: dict[str, Any]) -> None:
 
     res = await Postgres.fetch("SELECT name FROM public.access_groups")
     existing_access_groups = {row["name"] for row in res}
-    existing_projects = {p.name for p in await get_project_list(with_skeleton=True)}
+    # Read from the table: a project created in this transaction (deploy)
+    # is not in the cached project list until the commit
+    res = await Postgres.fetch("SELECT name FROM public.projects")
+    existing_projects = {row["name"] for row in res}
 
     # clean up non-existing groups and projects
 

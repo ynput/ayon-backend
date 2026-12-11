@@ -47,8 +47,7 @@ class EncryptedData(BaseModel):
     async def validate_nonce(self) -> bool:
         """Validate the nonce to prevent replay attacks."""
         nonce = hash_data(self.token)
-        stored_timestamp = await Redis.get("fernet-nonce", nonce)
-        await Redis.delete("fernet-nonce", nonce)  # Clean up after validation
+        stored_timestamp = await Redis.getdel("fernet-nonce", nonce)
         if stored_timestamp is None:
             return False
         try:

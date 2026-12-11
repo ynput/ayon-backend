@@ -1,12 +1,12 @@
 from typing import Any, Literal
 
+from ayon_server.entities.project import clear_project_caches
 from ayon_server.enum.base_resolver import BaseEnumResolver
 from ayon_server.enum.enum_item import EnumItem
 from ayon_server.enum.enum_registry import EnumRegistry
 from ayon_server.exceptions import BadRequestException
 from ayon_server.helpers.project_list import normalize_project_name
 from ayon_server.lib.postgres import Postgres
-from ayon_server.lib.redis import Redis
 from ayon_server.settings.enum import get_primary_anatomy_preset
 from ayon_server.types import AttributeType
 
@@ -88,8 +88,7 @@ class FolderTypesEnumResolver(BaseEnumResolver):
                     "shortName": item.short_name or str(item.value)[0:3],
                 },
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)
 
 
 class TaskTypesEnumResolver(BaseEnumResolver):
@@ -164,8 +163,7 @@ class TaskTypesEnumResolver(BaseEnumResolver):
                     "shortName": item.short_name or str(item.value)[0:3],
                 },
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)
 
 
 class StatusesEnumResolver(BaseEnumResolver):
@@ -276,8 +274,7 @@ class StatusesEnumResolver(BaseEnumResolver):
                 item.value,
                 data,
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)
 
 
 class TagsEnumResolver(BaseEnumResolver):
@@ -337,5 +334,4 @@ class TagsEnumResolver(BaseEnumResolver):
                 item.value,
                 {"color": item.color or "#808080", "name": item.value},
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)

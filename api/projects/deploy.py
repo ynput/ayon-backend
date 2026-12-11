@@ -101,19 +101,12 @@ async def deploy_project(
     user.check_permissions("studio.create_projects")
 
     try:
-        existing_project = await get_project_info(
-            payload.name,
-            project_code=payload.code,
-            with_skeleton=True,
-        )
+        existing_project = await get_project_info(payload.name, with_skeleton=True)
     except NotFoundException:
         pass
 
     else:
-        if existing_project.name.lower() == payload.name.lower():
-            msg = f"Project {existing_project.name} already exists"
-        else:
-            msg = f"Project with code {payload.code} already exists"
+        msg = f"Project {existing_project.name} already exists"
         if existing_project.skeleton:
             msg += " as a skeleton."
 

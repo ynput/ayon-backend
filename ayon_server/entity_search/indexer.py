@@ -398,7 +398,10 @@ async def mark_attributes_outdated(before: dict[str, list[str]]) -> None:
     stopped being searchable are marked (a new attribute marks none).
     The rows are indexed again by the next sweep.
     """
-    from ayon_server.helpers.project_list import get_project_list
+    from ayon_server.helpers.project_list import (
+        get_project_list,
+        project_schema_exists,
+    )
 
     after = indexed_attributes()
     changed = {
@@ -409,12 +412,18 @@ async def mark_attributes_outdated(before: dict[str, list[str]]) -> None:
         return
     for project in await get_project_list():
         schema = f"project_{project.name}"
-        for entity_type, names in changed.items():
-            await Postgres.execute(
-                f"""
-                UPDATE {schema}.entity_search s SET updated_at = NULL
-                FROM {schema}.{entity_type}s e
-                WHERE e.id = s.entity_id AND e.attrib ?| $1
-                """,
-                names,
-            )
+        try:
+            for entity_type, names in changed.items():
+                await Postgres.execute(
+                    f"""
+                    UPDATE {schema}.entity_search s SET updated_at = NULL
+                    FROM {schema}.{entity_type}s e
+                    WHERE e.id = s.entity_id AND e.attrib ?| $1
+                    """,
+                    names,
+                )
+        except Postgres.UndefinedTableError:
+            # A project deleted after the project list was read is skipped
+            if await project_schema_exists(project.name):
+                raise
+            logger.info(f"Project {project.name} was deleted, its search is not marked")

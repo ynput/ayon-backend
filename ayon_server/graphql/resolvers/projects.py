@@ -169,12 +169,11 @@ async def get_project(
     root,
     info: Info,
     name: str | None = None,
-    code: str | None = None,
 ) -> ProjectNode:
     """Return a project node based on its name."""
-    if not (name or code):
-        raise BadRequestException("Either name or code must be provided.")
-    connection = await get_projects(root, info, name=name, code=code)
+    if not name:
+        raise BadRequestException("Project name must be provided.")
+    connection = await get_projects(root, info, name=name)
     if not connection.edges:
         raise NotFoundException("Project not found")
     return connection.edges[0].node

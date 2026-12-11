@@ -123,7 +123,7 @@ async def get_addon_list_for_settings(
             raise NotFoundException(
                 status_code=404,
                 detail=f"Project bundle {project_bundle_name} not found"
-                f"Studio {variant} bundle is not set",
+                f" or not assigned to a project for {variant}",
             )
 
         # In the case project name was not provided,
