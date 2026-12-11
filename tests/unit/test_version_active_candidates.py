@@ -50,23 +50,25 @@ def test_visibility_is_ignored_with_ids():
 @pytest.mark.parametrize(
     "filter, expected",
     [
-        ({"conditions": [active(True)]}, "coalesce(c.active, FALSE)"),
-        ({"conditions": [active(False)]}, "NOT coalesce(c.active, FALSE)"),
-        ({"conditions": [active(True, "ne")]}, "c.active IS DISTINCT FROM True"),
+        ({"conditions": [active(True)]}, "c.active"),
+        ({"conditions": [active(False)]}, "NOT c.active"),
+        ({"conditions": [active(True, "ne")]}, "NOT c.active"),
+        ({"conditions": [active(False, "ne")]}, "c.active"),
+        ({"conditions": [active(True, "isnull")]}, "c.active IS NULL"),
         # Other conditions don't change which version is the latest
         (
             {"conditions": [active(True), {"key": "status", "value": "Approved"}]},
-            "coalesce(c.active, FALSE)",
+            "c.active",
         ),
         # Nested AND groups must be met too
         (
             {"conditions": [{"conditions": [active(True)], "operator": "and"}]},
-            "coalesce(c.active, FALSE)",
+            "c.active",
         ),
         # A single condition joined by OR must be met
         (
             {"conditions": [active(True)], "operator": "or"},
-            "coalesce(c.active, FALSE)",
+            "c.active",
         ),
     ],
 )
@@ -101,5 +103,5 @@ def test_filter_without_required_active_condition(filter):
 def test_visibility_and_filter_are_combined():
     assert (
         condition(EntityVisibility.VISIBLE, filter={"conditions": [active(True)]})
-        == "c.active AND coalesce(c.active, FALSE)"
+        == "c.active AND c.active"
     )
