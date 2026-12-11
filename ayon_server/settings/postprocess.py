@@ -80,19 +80,34 @@ def populate_schema_defaults(
         if field.default_factory is not None:
             if is_settings_model(field.default_factory):
                 return build_model_defaults(field.default_factory, stack)
-            return serialize(
-                field.get_default(call_default_factory=True, validated_data={})
-            )
+            try:
+                default = field.get_default(
+                    call_default_factory=True, validated_data={}
+                )
+            except Exception as e:
+                # e.g. a dict passed as default_factory: the schema must still load
+                logger.debug(f"Skipping default of {field}: {e}")
+                return missing
+            return serialize(default)
         if not field.is_required():
             return serialize(field.default)
         return missing
 
-    def populate(node: dict[str, Any], current_model: type[BaseSettingsModel]) -> None:
+    def populate(
+        node: dict[str, Any],
+        current_model: type[BaseSettingsModel],
+        stack: frozenset[type[BaseSettingsModel]] = frozenset(),
+    ) -> None:
+        # a self-referencing model points back to a definition already populated
+        if current_model in stack:
+            return
+
         all_of = node.get("allOf")
         if isinstance(all_of, list):
             for sub_schema in all_of:
                 if isinstance(sub_schema, dict):
-                    populate(sub_schema, current_model)
+                    populate(sub_schema, current_model, stack)
+        stack = stack | {current_model}
 
         resolved = resolve(node)
         if resolved is not node:
@@ -115,7 +130,7 @@ def populate_schema_defaults(
                 nested_schema = child_schema
                 if isinstance(child_schema.get("items"), dict):
                     nested_schema = child_schema["items"]
-                populate(nested_schema, child_model)
+                populate(nested_schema, child_model, stack)
 
     populate(schema, model)
 

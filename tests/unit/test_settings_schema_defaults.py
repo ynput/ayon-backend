@@ -46,3 +46,33 @@ def test_nested_model_defaults() -> None:
 def test_cached_schema_is_not_modified() -> None:
     get_schema(Outer)
     assert "default" not in Outer.model_json_schema()["properties"]["inner"]
+
+
+DICT_DEFAULTS = {"enabled": True}
+
+
+class BadFactory(BaseSettingsModel):
+    # released addons pass a dict instead of a callable
+    plugins: dict = SettingsField(default_factory=DICT_DEFAULTS)  # type: ignore[arg-type]
+    name: str = SettingsField("n")
+
+
+def test_non_callable_default_factory_is_skipped() -> None:
+    props = get_schema(BadFactory)["properties"]
+    assert "default" not in props["plugins"]
+    assert props["name"]["default"] == "n"
+
+
+class Node(BaseSettingsModel):
+    name: str = SettingsField("leaf")
+    children: list["Node"] = SettingsField(default_factory=list)
+
+
+class Tree(BaseSettingsModel):
+    root: Node = SettingsField(default_factory=Node)
+
+
+def test_self_referencing_model() -> None:
+    schema = get_schema(Tree)
+    assert schema["properties"]["root"]["default"] == {"name": "leaf", "children": []}
+    assert schema["definitions"]["Node"]["properties"]["children"]["default"] == []
