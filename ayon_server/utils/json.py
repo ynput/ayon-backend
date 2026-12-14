@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-import orjson
+import meteorjson as orjson
 from pydantic import BaseModel
 
 
