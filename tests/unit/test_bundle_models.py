@@ -501,29 +501,27 @@ def installer(**kwargs: Any) -> InstallerManifest:
 class TestPackageManifests:
     def test_legacy_manifest(self):
         manifest = installer(platform="windows")
-        assert manifest.distro is None
+        assert manifest.distro_short is None
         assert manifest.arch is None
         assert manifest.platform_tag == "windows"
 
-    @pytest.mark.parametrize("key", ["distro", "distroShort", "distro_short"])
-    def test_distro_aliases(self, key):
+    @pytest.mark.parametrize("key", ["distroShort", "distro_short"])
+    def test_distro_short(self, key):
         manifest = installer(**{key: "rocky9"})
-        assert manifest.distro == "rocky9"
+        assert manifest.distro_short == "rocky9"
         dump = manifest.model_dump(by_alias=True, exclude_none=True)
-        assert dump["distro"] == "rocky9"
-        assert "distroShort" not in dump
-        assert "distro_short" not in dump
+        assert dump["distroShort"] == "rocky9"
 
     def test_distro_normalization(self):
-        assert installer(distro="Rocky 9.4").distro == "rocky94"
-        assert installer(distro="Ubuntu-22").distro == "ubuntu22"
-        assert installer(distro="").distro is None
+        assert installer(distro_short="Rocky 9.4").distro_short == "rocky94"
+        assert installer(distro_short="Ubuntu-22").distro_short == "ubuntu22"
+        assert installer(distro_short="").distro_short is None
         with pytest.raises(ValidationError):
-            installer(distro="arm64")
+            installer(distro_short="arm64")
 
     def test_non_linux_distro_is_dropped(self):
-        manifest = installer(platform="darwin", distro="rocky9", arch="arm64")
-        assert manifest.distro is None
+        manifest = installer(platform="darwin", distro_short="rocky9", arch="arm64")
+        assert manifest.distro_short is None
         assert manifest.platform_tag == "darwin-arm64"
 
     @pytest.mark.parametrize(
@@ -546,16 +544,18 @@ class TestPackageManifests:
             installer(arch="riscv64")
 
     def test_platform_tag(self):
-        manifest = installer(distro="rocky9", arch="x86_64", platformTag="ignored")
+        manifest = installer(
+            distro_short="rocky9", arch="x86_64", platformTag="ignored"
+        )
         assert manifest.platform_tag == "linux-rocky9-x86_64"
         dump = manifest.model_dump(by_alias=True, exclude_none=True)
         assert dump["platformTag"] == "linux-rocky9-x86_64"
 
     def test_stored_manifest(self):
-        manifest = installer(distro="rocky9", arch="arm64", python_version="3.11")
+        manifest = installer(distro_short="rocky9", arch="arm64", python_version="3.11")
         stored = json.loads(manifest.manifest_json())
         assert "platform_tag" not in stored
-        assert stored["distro"] == "rocky9"
+        assert stored["distro_short"] == "rocky9"
         assert stored["arch"] == "arm64"
         assert stored["python_version"] == "3.11"
         assert InstallerManifest.model_validate(stored) == manifest
@@ -576,11 +576,16 @@ class TestPackageManifests:
 def package(
     filename: str,
     platform: str,
-    distro: str | None = None,
+    distro_short: str | None = None,
     arch: str | None = None,
 ) -> BasePackageModel:
     return BasePackageModel.model_validate(
-        {"filename": filename, "platform": platform, "distro": distro, "arch": arch}
+        {
+            "filename": filename,
+            "platform": platform,
+            "distro_short": distro_short,
+            "arch": arch,
+        }
     )
 
 
@@ -628,8 +633,8 @@ def mock_installers(
 INSTALLERS = [
     installer(filename="arm.sh", platform="darwin", arch="arm64"),
     installer(filename="intel.sh", platform="darwin", arch="x86_64"),
-    installer(filename="rocky_arm.sh", distro="rocky9", arch="arm64"),
-    installer(filename="rocky.sh", distro="rocky9", arch="x86_64"),
+    installer(filename="rocky_arm.sh", distro_short="rocky9", arch="arm64"),
+    installer(filename="rocky.sh", distro_short="rocky9", arch="x86_64"),
     installer(filename="generic_x86.sh", arch="x86_64"),
     installer(filename="generic.sh"),
     installer(filename="old.sh", version="0.9.0"),
@@ -664,10 +669,10 @@ class TestInstallerList:
             version="1.0.0",
             platform="linux",
             arch="x86_64",
-            distro="Rocky 9",
+            distro_short="Rocky 9",
         ) == ["generic.sh", "generic_x86.sh", "rocky.sh"]
         assert self.filenames(
-            monkeypatch, version="1.0.0", platform="linux", distro="ubuntu22"
+            monkeypatch, version="1.0.0", platform="linux", distro_short="ubuntu22"
         ) == ["generic.sh", "generic_x86.sh"]
 
 
@@ -704,8 +709,12 @@ class TestCheckBundlePythonVersions:
 
     def test_multiple_installers(self, monkeypatch):
         installers = [
-            installer(filename="rocky.sh", distro="rocky9", python_version="3.11.5"),
-            installer(filename="ubuntu.sh", distro="ubuntu22", python_version="3.9"),
+            installer(
+                filename="rocky.sh", distro_short="rocky9", python_version="3.11.5"
+            ),
+            installer(
+                filename="ubuntu.sh", distro_short="ubuntu22", python_version="3.9"
+            ),
         ]
         package = self.package()
         assert self.check(monkeypatch, "linux-rocky9", package, installers) == []
@@ -716,7 +725,7 @@ class TestCheckBundlePythonVersions:
 
     def test_generic_installer(self, monkeypatch):
         installers = [installer(filename="any.sh", python_version="3.11")]
-        package = self.package(distro="rocky9", arch="x86_64")
+        package = self.package(distro_short="rocky9", arch="x86_64")
         assert self.check(monkeypatch, "linux-rocky9-x86_64", package, installers) == []
 
     def test_no_matching_installer(self, monkeypatch):

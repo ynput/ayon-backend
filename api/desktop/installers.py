@@ -103,8 +103,9 @@ async def list_installers(
             "Returns installers built for it and generic ones (without arch)"
         ),
     ),
-    distro: str | None = Query(
+    distro_short: str | None = Query(
         None,
+        alias="distroShort",
         description=(
             "Linux distribution of the client (e.g. rocky9). "
             "Returns installers built for it and generic ones (without distro)"
@@ -116,7 +117,7 @@ async def list_installers(
         platform=platform,
         variant=variant,
         arch=arch,
-        distro=distro,
+        distro_short=distro_short,
     )
 
 
@@ -157,7 +158,10 @@ async def create_installer(
             platform=payload.platform,
         )
         for existing in existing_installers.installers:
-            if existing.distro == payload.distro and existing.arch == payload.arch:
+            if (
+                existing.distro_short == payload.distro_short
+                and existing.arch == payload.arch
+            ):
                 raise AyonException(
                     "Installer with the same version and platform "
                     f"({payload.platform_tag}) already exists"
@@ -270,7 +274,7 @@ def _installer_sort_key(installer: Installer) -> tuple[bool, bool, bool]:
     # then generic (no distro) builds
     return (
         installer.arch not in (None, "x86_64"),
-        installer.distro is not None,
+        installer.distro_short is not None,
         installer.arch is not None,
     )
 
@@ -281,15 +285,15 @@ async def get_installers(
     variant: Literal["production", "staging"] | None = None,
     *,
     arch: Arch | None = None,
-    distro: str | None = None,
+    distro_short: str | None = None,
 ) -> InstallerListModel:
     """List installers.
 
-    `arch` and `distro` filters match installers built for the given
-    arch / distro and generic installers (without arch / distro).
+    `arch` and `distro_short` filters match installers built for the given
+    arch / distribution and generic installers (without arch / distribution).
     """
     result: list[Installer] = []
-    distro = normalize_distro(distro)
+    distro_short = normalize_distro(distro_short)
 
     if variant in ["production", "staging"]:
         r = await Postgres.fetch(
@@ -327,7 +331,10 @@ async def get_installers(
         if arch is not None and manifest.arch not in (None, arch):
             continue
 
-        if distro is not None and manifest.distro not in (None, distro):
+        if distro_short is not None and manifest.distro_short not in (
+            None,
+            distro_short,
+        ):
             continue
 
         result.append(manifest)

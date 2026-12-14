@@ -1,7 +1,6 @@
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import AliasChoices, field_validator, model_validator
-from pydantic import Field as PydanticField
+from pydantic import field_validator, model_validator
 
 from ayon_server.helpers.platform_tags import (
     ARCHS,
@@ -78,19 +77,15 @@ class BasePackageModel(OPModel):
             example="3.11",
         ),
     ] = None
-    distro: Annotated[
+    distro_short: Annotated[
         str | None,
         Field(
-            title="Linux distribution",
+            title="Short distribution name",
             description=(
-                "Linux distribution the package is built for "
+                "Short name of the Linux distribution the package is built for "
                 "({distro id}{major version}). Used only for linux."
             ),
             example="rocky9",
-        ),
-        # distroShort (distro_short) was used by server 1.15.10
-        PydanticField(
-            validation_alias=AliasChoices("distro", "distroShort", "distro_short")
         ),
     ] = None
     arch: Annotated[
@@ -115,7 +110,7 @@ class BasePackageModel(OPModel):
         ),
     ] = ""
 
-    @field_validator("distro", mode="before")
+    @field_validator("distro_short", mode="before")
     @classmethod
     def validate_distro(cls, value: Any) -> str | None:
         distro = normalize_distro(value)
@@ -131,8 +126,10 @@ class BasePackageModel(OPModel):
     @model_validator(mode="after")
     def validate_platform_tag(self) -> Self:
         if self.platform != "linux":
-            self.distro = None
-        self.platform_tag = build_platform_tag(self.platform, self.distro, self.arch)
+            self.distro_short = None
+        self.platform_tag = build_platform_tag(
+            self.platform, self.distro_short, self.arch
+        )
         return self
 
     def manifest_json(self) -> str:

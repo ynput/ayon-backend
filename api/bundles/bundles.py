@@ -334,7 +334,7 @@ async def update_bundle(
                     )
                     dependency_packages.pop(platform_tag)
                 elif not is_compatible_with_platform_tag(
-                    platform_tag, package.platform, package.distro, package.arch
+                    platform_tag, package.platform, package.distro_short, package.arch
                 ):
                     logger.warning(
                         f"Dependency package {filename} ({package.platform_tag}) "

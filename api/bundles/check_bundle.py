@@ -281,7 +281,7 @@ async def _validate_python_package_compatibility(
         ]
 
     if not is_compatible_with_platform_tag(
-        platform_tag, manifest.platform, manifest.distro, manifest.arch
+        platform_tag, manifest.platform, manifest.distro_short, manifest.arch
     ):
         return [
             BundleIssueModel(
@@ -323,7 +323,7 @@ async def _validate_python_package_compatibility(
         installer
         for installer in installer_list.installers
         if is_compatible_with_platform_tag(
-            platform_tag, installer.platform, installer.distro, installer.arch
+            platform_tag, installer.platform, installer.distro_short, installer.arch
         )
     ]
     if not installers:

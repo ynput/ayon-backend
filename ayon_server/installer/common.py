@@ -83,7 +83,7 @@ def get_dependency_package_options(
                 manifest.filename
                 for manifest in manifests
                 if is_compatible_with_platform_tag(
-                    tag, manifest.platform, manifest.distro, manifest.arch
+                    tag, manifest.platform, manifest.distro_short, manifest.arch
                 )
             ),
             reverse=True,
