@@ -20,6 +20,7 @@ from ayon_server.config import ayonconfig
 from ayon_server.events import EventStream
 from ayon_server.helpers.cloud import CloudUtils
 from ayon_server.helpers.replicas import ServerReplicas
+from ayon_server.helpers.server_url import sync_server_url
 from ayon_server.initialize import ayon_init
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_exception, log_traceback, logger
@@ -303,6 +304,12 @@ async def _startup(app: "FastAPI") -> None:
                 status="finished",
                 description="Server started",
             )
+
+        # After ready: an unreachable Ynput Cloud must not delay the startup
+        try:
+            await sync_server_url()
+        except Exception:
+            log_traceback("Unable to sync the server URL from Ynput Cloud")
 
 
 def _log_startup_task_exception(app: "FastAPI", task: "asyncio.Task[None]") -> None:
