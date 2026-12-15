@@ -41,7 +41,7 @@ async def upload_reviewable(
     duration_split = None
     if apply_thumbnail_settings:
         anatomy = await get_project_anatomy(project_name)
-        duration_split = anatomy.reviewables.thumbnail_duration_split
+        duration_split = anatomy.reviewables.thumbnail_frame_position
 
     file_id = create_uuid()
     content_disposition = f'inline; filename="{x_file_name}"'

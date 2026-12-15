@@ -3,7 +3,7 @@ from ayon_server.settings.settings_field import SettingsField
 
 
 class Reviewables(BaseSettingsModel):
-    thumbnail_duration_split: float = SettingsField(
+    thumbnail_frame_position: float = SettingsField(
         0.0,
         ge=0.0,
         le=1.0,

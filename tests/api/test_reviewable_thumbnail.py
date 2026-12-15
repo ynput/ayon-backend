@@ -80,7 +80,7 @@ def test_thumbnail_frame_from_anatomy(temp_project: TempProject, tmp_path: Path)
 
     anatomy_url = f"/api/projects/{project.name}/anatomy"
     anatomy = project.api.get(anatomy_url).json()
-    anatomy["reviewables"]["thumbnail_duration_split"] = 1.0
+    anatomy["reviewables"]["thumbnail_frame_position"] = 1.0
     assert project.api.post(anatomy_url, json=anatomy).status_code == 204
 
     # the setting applies only to uploads asking for it (web interface)

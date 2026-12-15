@@ -16,14 +16,14 @@ class TestReviewables:
         assert config["reviewables"] == {}
 
     def test_custom_value_is_stored(self):
-        anatomy = Anatomy(reviewables={"thumbnail_duration_split": 0.5})
+        anatomy = Anatomy(reviewables={"thumbnail_frame_position": 0.5})
         config = anatomy_to_project_data(anatomy)["config"]
-        assert config["reviewables"] == {"thumbnail_duration_split": 0.5}
+        assert config["reviewables"] == {"thumbnail_frame_position": 0.5}
 
     @pytest.mark.parametrize("value", [-0.1, 1.1])
     def test_out_of_range_is_rejected(self, value):
         with pytest.raises(ValidationError):
-            Reviewables(thumbnail_duration_split=value)
+            Reviewables(thumbnail_frame_position=value)
 
 
 class TestOriginalName:
