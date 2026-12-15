@@ -13,24 +13,13 @@ from ayon_server.auth.preauth import apply_pre_auth_cookie, pre_auth_from_reques
 from ayon_server.auth.session import DelegatedAccess, Session, hash_token
 from ayon_server.auth.utils import hash_password
 from ayon_server.entities import UserEntity
+from ayon_server.entities.user import SECRET_USER_DATA_KEYS
 from ayon_server.exceptions import UnauthorizedException
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
 from ayon_server.utils.server import get_real_ip_from_request, is_internal_ip
 from ayon_server.utils.strings import parse_access_token, parse_api_key
-
-# Never returned for other users, and not seen by an application acting
-# as the user: they allow logging in as the user
-SECRET_USER_DATA_KEYS = (
-    "password",
-    "apiKey",
-    "apiKeys",
-    "passwordResetRequest",
-    "supportToken",
-    "inviteRequest",
-)
-
 
 # A service acting as a user (``x-as-user``) for an application of that user,
 # such as the MCP service for an MCP client signed in with OAuth, names the

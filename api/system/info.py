@@ -360,7 +360,7 @@ async def get_site_info(
 
     user_payload = None
     if current_user:
-        user_payload = current_user.payload
+        user_payload = current_user.as_user(current_user)
         if not current_user.is_service:
             user_payload.ui_exposure_level = await current_user.get_ui_exposure_level()
 

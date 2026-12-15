@@ -4,12 +4,13 @@ from fastapi import BackgroundTasks
 from ayon_server.api.dependencies import CurrentUser
 from ayon_server.exceptions import ForbiddenException
 from ayon_server.metrics import post_metrics
+from ayon_server.utils.semver import is_compatible_version
+from ayon_server.version import __version__ as ayon_version
 
 from .common import (
     get_local_latest_addon_versions,
     get_local_production_addon_versions,
     get_market_data,
-    is_compatible,
 )
 from .models import (
     AddonDetail,
@@ -68,7 +69,9 @@ async def market_addon_detail(user: CurrentUser, addon_name: str) -> AddonDetail
 
     for version in addon_detail.versions:
         required_version = version.ayon_version
-        if required_version and not is_compatible(required_version):
+        if required_version and not is_compatible_version(
+            ayon_version, required_version
+        ):
             version.is_compatible = False
 
         else:
@@ -120,7 +123,7 @@ async def market_addon_version_detail(
     version_detail = AddonVersionDetail(**result)
 
     required_version = version_detail.ayon_version
-    if required_version and not is_compatible(required_version):
+    if required_version and not is_compatible_version(ayon_version, required_version):
         version_detail.is_compatible = False
         version_detail.url = None
     else:

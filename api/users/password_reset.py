@@ -130,5 +130,5 @@ async def password_reset(request: PasswordResetModel) -> LoginResponseModel:
     return LoginResponseModel(
         detail="Password changed",
         token=session.token,
-        user=session.user,
+        user=session.user_entity.as_user(session.user_entity),
     )
