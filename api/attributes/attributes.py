@@ -14,6 +14,8 @@ from ayon_server.entities.core.attrib import attribute_library
 from ayon_server.entity_search import indexed_attributes, mark_attributes_outdated
 from ayon_server.events import EventStream
 from ayon_server.exceptions import ForbiddenException, NotFoundException
+from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
+from ayon_server.helpers.project_list import get_project_list
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_traceback
 from ayon_server.types import OPModel
@@ -79,7 +81,13 @@ async def apply_attribute_changes(
     otherwise; `changed` does not include deleted attributes).
     """
     indexed_before = indexed_attributes()
+    defaults_before = attribute_library.not_inherited_defaults("folder")
     changed = await attribute_library.reload()
+    # the cached folder lists include these defaults; `changed` does not
+    # include default-only changes of folder attributes, so drop them now
+    if attribute_library.not_inherited_defaults("folder") != defaults_before:
+        for project in await get_project_list(with_skeleton=True):
+            await invalidate_hierarchy_cache(project.name)
     if background_tasks is not None:
         background_tasks.add_task(mark_attributes_outdated, indexed_before)
     else:

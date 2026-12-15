@@ -41,6 +41,18 @@ if TYPE_CHECKING:
     from ayon_server.entities.project import ProjectEntity
 
 
+# Never returned to anyone, and not seen by an application acting
+# as the user: they allow logging in as the user
+SECRET_USER_DATA_KEYS = (
+    "password",
+    "apiKey",
+    "apiKeys",
+    "passwordResetRequest",
+    "supportToken",
+    "inviteRequest",
+)
+
+
 class SessionInfo:
     is_api_key: bool = False
     token: str
@@ -77,7 +89,10 @@ async def validate_access_groups(user_data: dict[str, Any]) -> None:
 
     res = await Postgres.fetch("SELECT name FROM public.access_groups")
     existing_access_groups = {row["name"] for row in res}
-    existing_projects = {p.name for p in await get_project_list(with_skeleton=True)}
+    # Read from the table: a project created in this transaction (deploy)
+    # is not in the cached project list until the commit
+    res = await Postgres.fetch("SELECT name FROM public.projects")
+    existing_projects = {row["name"] for row in res}
 
     # clean up non-existing groups and projects
 
@@ -532,6 +547,20 @@ class UserEntity(TopLevelEntity[UserModel]):
     async def get_ui_exposure_level(self) -> int:
         """Get UI exposure level for the user."""
         return await self.parse_exposure_level(self)
+
+    def as_user(self, user: "UserEntity") -> UserModel:
+        """Return the user record as the given user may see it."""
+        if user.name != self.name and not user.is_manager:
+            # Non-managers can only see basic info about other users
+            return UserModel(
+                name=self.name,
+                attrib={"fullName": self.attrib.fullName},
+                active=self.active,
+                created_at=self.created_at,
+                updated_at=self.updated_at,
+            )
+        data = {k: v for k, v in self.data.items() if k not in SECRET_USER_DATA_KEYS}
+        return self._payload.model_copy(update={"data": data})
 
     def get_teams(self, project: "ProjectEntity") -> set[str]:
         """Get teams the user is part of in a given project."""

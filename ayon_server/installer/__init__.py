@@ -98,7 +98,10 @@ class BackgroundInstaller(BackgroundWorker):
         version_dir = os.path.join(
             get_addons_dir() or "", zip_info.name, zip_info.version
         )
-        known = version_dir in AddonLibrary.getinstance().known_dirs
+        # Don't create the library here: a fresh scan (e.g. in a CLI process)
+        # would already include the version just unpacked
+        library = AddonLibrary._instance
+        known = library is not None and version_dir in library.known_dirs
         if replaced is False and not known:
             # A new version: every server loads it live (see lifespan.py).
             # A known one was deleted (or failed) earlier and is still in memory.
@@ -106,6 +109,7 @@ class BackgroundInstaller(BackgroundWorker):
                 "addon.hot_load",
                 description=f"Loading addon {zip_info.name} {zip_info.version}",
                 summary={"name": zip_info.name, "version": zip_info.version},
+                finished=False,  # replicas finish it (lifespan.confirm_hot_load)
             )
             return
         # Loaded modules cannot be replaced, and a failed unpack may have

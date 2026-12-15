@@ -23,6 +23,12 @@ class YnputCloudSubscriptionModel(OPModel):
     trial_end: Annotated[str | None, Field(description="End date of the trial")] = None
 
 
+class AddonUpdateModel(OPModel):
+    name: Annotated[str, Field(description="Name of the addon")]
+    version: Annotated[str, Field(description="Version of the addon")]
+    url: Annotated[str, Field(description="URL to download the addon")]
+
+
 class YnputCloudInfoModel(OPModel):
     instance_id: Annotated[
         str,
@@ -314,26 +320,38 @@ class CloudUtils:
         return YnputCloudInfoModel(**data)
 
     @classmethod
-    @Redis.cached("global", "required-addons", ttl=3600 * 48)
-    async def get_required_addons(cls) -> list[tuple[str, str]]:
-        if ayonconfig.offline_mode:
-            return []
-        try:
-            headers = await cls.get_api_headers()
-        except Exception:
-            return []
+    async def get_addon_updates(
+        cls,
+        addons: dict[str, str],
+        blacklist: list[str] | None = None,
+    ) -> list[AddonUpdateModel]:
+        """Ask Ynput Cloud which server addons to install or update.
 
-        url = f"{ayonconfig.ynput_cloud_api_url}/api/v1/me"
-        headers["X-Ayon-Version"] = __version__
+        `addons` are the production bundle addons (name -> version).
+        Returns a list of {"name", "version", "url"}.
+        """
+        headers = await cls.get_api_headers()  # raises in offline mode
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(url, headers=headers, timeout=3)
-                response.raise_for_status()
-                data = response.json()
-                return data.get("requiredAddons", [])
+            async with httpx.AsyncClient(timeout=ayonconfig.http_timeout) as client:
+                res = await client.post(
+                    f"{ayonconfig.ynput_cloud_api_url}/api/ayon/addon-updates",
+                    headers=headers,
+                    json={"addons": addons, "blacklist": blacklist or []},
+                )
+                res.raise_for_status()
         except Exception as e:
-            logger.debug(f"Failed to fetch required addons list: {e}")
+            logger.debug(f"Unable to connect to Ynput Cloud for addon updates: {e}")
             return []
+        addon_data = res.json().get("addons", [])
+        result = []
+        for addon in addon_data:
+            try:
+                result.append(AddonUpdateModel(**addon))
+            except Exception as e:
+                logger.warning(
+                    f"Invalid addon update data from Ynput Cloud: {addon}. Error: {e}"
+                )
+        return result
 
     @classmethod
     def is_official_download_link(cls, url: str) -> bool:

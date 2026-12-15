@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from ayon_server.exceptions import BadRequestException
-from ayon_server.utils import json_dumps, json_loads
+from ayon_server.utils import EntityID, json_dumps, json_loads
 
 # Top-level non-nullable fields.
 # We don't need COALESCE for these.
@@ -33,6 +33,34 @@ def decode_cursor(cursor: str | None) -> list[Any]:
 
 def encode_cursor(decoded_cursor: list[Any]) -> str:
     return b64encode(json_dumps(decoded_cursor).encode()).decode()
+
+
+def encode_row_cursor(row_id: str) -> str:
+    """Return a cursor referring to a row by its ID instead of its sort values.
+
+    For rows whose values the user can't read. The resolver looks up
+    the sort values of the row when the cursor is used (`decode_row_cursor`).
+    """
+    return b64encode(json_dumps({"id": row_id}).encode()).decode()
+
+
+def decode_row_cursor(cursor: str | None) -> str | None:
+    """Return the row ID of a cursor created by `encode_row_cursor`.
+
+    Returns None for any other cursor.
+    """
+    if not cursor:
+        return None
+    try:
+        data = json_loads(b64decode(cursor).decode())
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return EntityID.parse(data.get("id"))
+    except ValueError:
+        raise BadRequestException("Invalid cursor")
 
 
 MAX_SORT_KEYS = 5

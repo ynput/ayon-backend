@@ -18,7 +18,10 @@ async def list_active_sessions(user: CurrentUser) -> list[SessionModel]:
         raise ForbiddenException()
 
     # token replaced by its hash: the real one would let the admin act as the user
-    return [row.model_copy(update={"token": row.id}) async for row in Session.list()]
+    return [
+        row.model_copy(update={"token": row.id, "user": row.user_entity.as_user(user)})
+        async for row in Session.list()
+    ]
 
 
 class CreateSessionRequest(OPModel):
@@ -52,8 +55,9 @@ async def create_session(
     if payload.user_name:
         message = f"{message} by {user.name}"
 
-    return await Session.create(
+    session = await Session.create(
         user=target_user,
         request=request,
         message=message,
     )
+    return session.model_copy(update={"user": target_user.as_user(user)})
