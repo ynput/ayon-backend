@@ -130,6 +130,18 @@ def import_module(name: str, path: str) -> ModuleType:
     return module
 
 
+def forget_addon_namespace(name: str) -> None:
+    """Forget the modules imported into an addon namespace (see import_module)
+
+    For an addon version that was torn down and unloaded, so that its
+    code can be garbage collected. Nothing may run its code afterwards.
+    """
+    _ADDON_REGISTRY.pop(name, None)
+    prefix = f"{name}."
+    for mod_name in [m for m in sys.modules if m == name or m.startswith(prefix)]:
+        sys.modules.pop(mod_name, None)
+
+
 def classes_from_module[T: type](superclass: T, module: ModuleType) -> list[T]:
     """Return plug-ins from module
 

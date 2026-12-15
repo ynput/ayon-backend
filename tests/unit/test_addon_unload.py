@@ -1,7 +1,11 @@
 """Unloading deleted addon versions without a restart (hot-unload)."""
 
+import asyncio
 import functools
+import gc
 import shutil
+import sys
+import weakref
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -21,8 +25,20 @@ from ayon_server.installer.addons import AddonZipInfo
 pytestmark = pytest.mark.anyio
 
 SERVER = """
+import asyncio
+
+from fastapi import APIRouter
+
 from ayon_server.addons import BaseServerAddon
 from ayon_server.events import EventStream
+
+router = APIRouter()
+WORKERS = []  # background tasks of every instance, read by the tests
+
+
+@router.get("/routed")
+async def routed():
+    return {{"routed": True}}
 
 
 async def module_handler(event):
@@ -32,6 +48,7 @@ async def module_handler(event):
 class Addon(BaseServerAddon):
     def initialize(self):
         self.add_endpoint("hello", self.hello, method="GET")
+        self.add_router(router)
 
     async def hello(self):
         return {{"version": self.version}}
@@ -39,17 +56,35 @@ class Addon(BaseServerAddon):
     async def on_event(self, event):
         pass
 
-    def setup(self):
+    async def ws(self, websocket):
+        await websocket.close()
+
+    async def work(self):
+        await asyncio.Event().wait()
+
+    async def setup(self):
         EventStream.subscribe("entity.folder.created", self.on_event)
         EventStream.subscribe("entity.task.created", module_handler, all_nodes=True)
+        self.worker = asyncio.create_task(self.work())
+        WORKERS.append(self.worker)
+{teardown}"""
+
+TEARDOWN = """
+    async def teardown(self):
+        self.worker.cancel()
+        try:
+            await self.worker
+        except asyncio.CancelledError:
+            pass
 """
 
 
-def make_addon(root: Path, name: str, version: str) -> None:
+def make_addon(root: Path, name: str, version: str, teardown: bool = True) -> None:
     vdir = root / name / version
     (vdir / "server").mkdir(parents=True)
     (vdir / "package.py").write_text(f"name = {name!r}\nversion = {version!r}\n")
-    (vdir / "server" / "__init__.py").write_text(SERVER.format())
+    code = SERVER.format(teardown=TEARDOWN if teardown else "")
+    (vdir / "server" / "__init__.py").write_text(code)
 
 
 @pytest.fixture
@@ -78,9 +113,17 @@ async def app(addons_dir: Path) -> FastAPI:
     app = FastAPI()
     for _, definition in AddonLibrary.items():
         for addon in definition.versions.values():
-            addon.setup()
+            assert await lifespan.run_addon_hook(addon, "setup") is None
     lifespan.init_addon_endpoints(app)
     return app
+
+
+def route_paths(app: FastAPI, prefix: str) -> list[str]:
+    return [
+        path
+        for route in app.router.routes
+        if (path := lifespan._route_path(route)).startswith(prefix)
+    ]
 
 
 def hook_count() -> int:
@@ -111,6 +154,13 @@ async def test_unload_version(addons_dir: Path, app: FastAPI) -> None:
     assert client.get("/api/addons/foo/1.0.0/hello").status_code == 404
     assert client.get("/api/addons/foo/1.1.0/hello").json() == {"version": "1.1.0"}
     assert client.get("/api/addons/bar/2.0.0/hello").json() == {"version": "2.0.0"}
+    # routers added with add_router are removed too
+    assert client.get("/api/addons/foo/1.0.0/routed").status_code == 404
+    assert client.get("/api/addons/foo/1.1.0/routed").json() == {"routed": True}
+    assert not route_paths(app, "/api/addons/foo/1.0.0/")  # ws, openapi, docs
+    # its teardown stopped its background task, the others keep running
+    assert removed[0].worker.cancelled()
+    assert not AddonLibrary.addon("foo", "1.1.0").worker.done()
     # both hooks of 1.0.0 are gone, those of 1.1.0 and bar stay
     assert hook_count() == 4
 
@@ -128,6 +178,66 @@ async def test_unload_whole_addon(addons_dir: Path, app: FastAPI) -> None:
     for version in ("1.0.0", "1.1.0"):
         assert client.get(f"/api/addons/foo/{version}/hello").status_code == 404
     assert hook_count() == 2
+
+
+async def test_memory_freed(addons_dir: Path, app: FastAPI) -> None:
+    """Nothing keeps the unloaded version, its class or its modules alive"""
+    addon = AddonLibrary.addon("foo", "1.0.0")
+    namespace = type(addon).__module__.split(".")[0]
+    refs = [weakref.ref(addon), weakref.ref(type(addon))]
+    TestClient(app).get("/api/addons/foo/1.0.0/routed")  # build route caches
+    app.openapi()
+    del addon
+
+    shutil.rmtree(addons_dir / "foo" / "1.0.0")
+    del (await unload(app))[:]
+    await asyncio.sleep(0)  # the loop drops its callbacks of the finished task
+    gc.collect()
+    assert [ref() for ref in refs] == [None, None]
+    assert not [m for m in sys.modules if m.split(".")[0] == namespace]
+
+
+async def test_without_teardown_needs_restart(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing could stop what its setup started: it runs until a restart"""
+    make_addon(addons_dir, "old", "1.0.0", teardown=False)
+    AddonLibrary.getinstance().__init__()  # type: ignore[misc]
+    old = AddonLibrary.addon("old", "1.0.0")
+    assert not old.supports_teardown
+    assert await lifespan.run_addon_hook(old, "setup") is None
+    lifespan.init_addon_version_endpoints(app, old)
+    restarts: list[str] = []
+
+    async def require_server_restart(_user, message: str) -> None:
+        restarts.append(message)
+
+    monkeypatch.setattr(lifespan, "require_server_restart", require_server_restart)
+    shutil.rmtree(addons_dir / "old")
+    await unload(app)
+
+    assert restarts == ["Restart the server to stop old 1.0.0."]
+    assert "old" not in AddonLibrary.getinstance()  # no longer offered
+    assert not old.worker.done()  # left as it was until the restart
+    assert TestClient(app).get("/api/addons/old/1.0.0/hello").status_code == 200
+
+
+async def test_teardown_failure_needs_restart(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restarts: list[str] = []
+
+    async def require_server_restart(_user, message: str) -> None:
+        restarts.append(message)
+
+    async def fail() -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(lifespan, "require_server_restart", require_server_restart)
+    monkeypatch.setattr(AddonLibrary.addon("bar", "2.0.0"), "teardown", fail)
+    shutil.rmtree(addons_dir / "bar")
+    await unload(app)
+    assert restarts == ["Restart the server to stop bar 2.0.0."]
 
 
 async def test_openapi_rebuilt(addons_dir: Path, app: FastAPI) -> None:

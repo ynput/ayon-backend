@@ -126,9 +126,11 @@ class AddonLibrary:
         """Unload the versions whose directory was deleted, return them.
 
         An addon left without versions is forgotten. Broken records of
-        deleted versions are dropped too. The directories stay in
-        known_dirs: their modules are still imported, so installing the
-        same version again needs a restart (see installer.activate_addon).
+        deleted versions are dropped too. What the versions run (routes,
+        event handlers, background work) is stopped by the caller
+        (lifespan.unload_removed_addon_versions). The directories stay in
+        known_dirs, so installing the same version again needs a restart
+        (see installer.activate_addon).
         """
         instance = cls.getinstance()
         removed: list[BaseServerAddon] = []

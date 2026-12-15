@@ -52,7 +52,8 @@ async def unload_deleted_addon(
 ) -> None:
     """Unload the deleted addon here at once, and on every replica by an event.
 
-    No restart is needed: see lifespan.unload_removed_addon_versions.
+    Versions that implement teardown need no restart, the others ask for one:
+    see lifespan.unload_removed_addon_versions.
     """
     if not await unload_removed_addon_versions(request.app):
         return  # nothing was deleted

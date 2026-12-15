@@ -194,6 +194,25 @@ class BaseServerAddon:
         """
         return None
 
+    async def teardown(self) -> None:
+        """Stop what setup started, before the addon version is unloaded.
+
+        Called when the version is deleted while the server runs. Cancel
+        background tasks, close connections and stop workers here.
+        Routes, websockets and event handlers are removed by the server.
+
+        Implementing this method declares that the version can be
+        unloaded without a server restart. Versions that do not
+        implement it keep running until the server restarts, and
+        deleting them asks for a restart.
+        """
+        return None
+
+    @property
+    def supports_teardown(self) -> bool:
+        """The version implements teardown, so it can be unloaded live"""
+        return type(self).teardown is not BaseServerAddon.teardown
+
     def request_server_restart(self):
         """Request the server to restart.
 
