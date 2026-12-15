@@ -81,13 +81,7 @@ async def apply_attribute_changes(
     otherwise; `changed` does not include deleted attributes).
     """
     indexed_before = indexed_attributes()
-    defaults_before = attribute_library.not_inherited_defaults("folder")
     changed = await attribute_library.reload()
-    # the cached folder lists include these defaults; `changed` does not
-    # include default-only changes of folder attributes, so drop them now
-    if attribute_library.not_inherited_defaults("folder") != defaults_before:
-        for project in await get_project_list(with_skeleton=True):
-            await invalidate_hierarchy_cache(project.name)
     if background_tasks is not None:
         background_tasks.add_task(mark_attributes_outdated, indexed_before)
     else:
@@ -99,6 +93,29 @@ async def apply_attribute_changes(
         description="Attribute configuration changed",
         user=user_name,
     )
+
+
+# empty if the library is not loaded yet: the first reload then invalidates once
+_folder_defaults = attribute_library.not_inherited_defaults("folder")
+
+
+async def _invalidate_folder_lists() -> None:
+    """Drop the cached folder lists when the folder defaults they include change.
+
+    Runs on every instance after its reload (`changed` does not include
+    default-only changes), so no instance rebuilds them with the old defaults
+    after the last invalidation. Errors are logged by the reload.
+    """
+    global _folder_defaults
+    defaults = attribute_library.not_inherited_defaults("folder")
+    if defaults == _folder_defaults:
+        return
+    _folder_defaults = defaults
+    for project in await get_project_list(with_skeleton=True):
+        await invalidate_hierarchy_cache(project.name)
+
+
+attribute_library.on_reload(_invalidate_folder_lists)
 
 
 def list_attributes() -> list[AttributeModel]:
