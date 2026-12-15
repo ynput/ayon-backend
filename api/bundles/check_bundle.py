@@ -1,8 +1,6 @@
 import re
 from typing import TYPE_CHECKING, Literal, cast
 
-import semver
-
 from api.desktop.deps import get_manifest
 from api.desktop.installers import get_installers
 from ayon_server.addons.library import AddonLibrary
@@ -12,6 +10,7 @@ from ayon_server.helpers.platform_tags import (
     parse_platform_tag,
 )
 from ayon_server.types import Field, OPModel, Platform
+from ayon_server.utils.semver import is_compatible_version
 from ayon_server.version import __version__ as ayon_version
 
 from .models import BundleModel
@@ -22,16 +21,6 @@ if TYPE_CHECKING:
 
 # Project bundle placeholders are not real addon versions
 PLACEHOLDER_VERSIONS = ("__inherit__", "__disable__")
-
-
-def is_compatible(version: str, requirements: str) -> bool:
-    parsed_version = semver.Version.parse(version)
-    conditions = requirements.split(",")
-    for condition in conditions:
-        condition = condition.strip()
-        if not parsed_version.match(condition):
-            return False
-    return True
 
 
 def _python_minor(version: str) -> tuple[int, int] | None:
@@ -104,7 +93,7 @@ async def check_bundle(
 
         if compat.server_version is not None:
             # Check if the server version is compatible
-            if not is_compatible(ayon_version, compat.server_version):
+            if not is_compatible_version(ayon_version, compat.server_version):
                 msg = f"Ayon server {addon.compatibility.server_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -128,7 +117,9 @@ async def check_bundle(
                 )
                 continue
 
-            if not is_compatible(bundle.installer_version, compat.launcher_version):
+            if not is_compatible_version(
+                bundle.installer_version, compat.launcher_version
+            ):
                 msg = f"Launcher {compat.launcher_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -176,7 +167,7 @@ async def check_bundle(
                     )
                 )
 
-            elif not is_compatible(b_version, r_version):
+            elif not is_compatible_version(b_version, r_version):
                 msg = f"{r_name} {r_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -194,7 +185,7 @@ async def check_bundle(
             if b_version in (None, *PLACEHOLDER_VERSIONS) or r_version is None:
                 # compatible addon is not required
                 continue
-            if not is_compatible(b_version, r_version):
+            if not is_compatible_version(b_version, r_version):
                 msg = f"{r_name} {r_version} is required"
                 issues.append(
                     BundleIssueModel(
@@ -215,7 +206,7 @@ async def check_bundle(
                 # compatible addon is not required
                 continue
 
-            if not is_compatible(b_version, r_version):
+            if not is_compatible_version(b_version, r_version):
                 msg = f"only compatible with {r_name} {r_version}"
                 issues.append(
                     BundleIssueModel(

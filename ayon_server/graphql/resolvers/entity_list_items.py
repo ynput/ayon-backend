@@ -14,6 +14,7 @@ from ayon_server.graphql.nodes.entity_list import (
     EntityListNode,
 )
 from ayon_server.graphql.types import Info
+from ayon_server.lib.postgres import Postgres
 from ayon_server.sqlfilter import JSON_FIELDS, QueryFilter, build_filter
 from ayon_server.utils import SQLTool
 
@@ -28,6 +29,7 @@ from .common import (
     build_search_conditions,
     create_folder_access_list,
     get_resolved_attrib_expression,
+    latest_comments_sql,
     resolve,
 )
 from .featured_versions import (
@@ -44,6 +46,8 @@ from .field_stats import (
 from .pagination import (
     OrderBy,
     create_pagination,
+    decode_row_cursor,
+    encode_cursor,
     get_sort_keys,
     sort_columns,
     with_tiebreakers,
@@ -234,52 +238,9 @@ async def get_entity_list_items(
     #
 
     if fields.any_endswith("latestComments"):
-        sql_cte.append(
-            f"""
-            comments AS (
-                SELECT
-                    entity_id,
-                    json_agg(
-                        json_build_object(
-                            'activity_id', activity_id,
-                            'body', body,
-                            'author', author,
-                            'created_at', created_at
-                        )
-                        ORDER BY created_at DESC
-                    ) AS comments
-                FROM (
-                    SELECT
-                        activity_id,
-                        entity_id,
-                        body,
-                        activity_data->>'author' AS author,
-                        created_at,
-                        row_number() OVER (
-                            PARTITION BY entity_id
-                            ORDER BY created_at DESC
-                        ) AS rn
-                    FROM project_{project_name}.activity_feed
-                    WHERE activity_type = 'comment'
-                    AND entity_type = '{entity_type}'
-                    AND reference_type = 'origin'
-                ) x
-                WHERE rn <= 5
-                GROUP BY entity_id
-            )
-            """
-        )
-        sql_columns.append(
-            """
-            c.comments AS _entity_latest_comments
-            """
-        )
-        sql_joins.append(
-            """
-            LEFT JOIN comments c
-            ON c.entity_id = e.id
-            """
-        )
+        # Correlated subquery: only the comments of the page's items are read
+        comments = latest_comments_sql(project_name, entity_type, "e.id")
+        sql_columns.append(f"{comments} AS _entity_latest_comments")
 
     #
     # Per-entity type CTEs, joins and columns
@@ -488,9 +449,31 @@ async def get_entity_list_items(
     # Sorting
     #
 
+    sort_keys = get_sort_keys(sort_by)
+
+    # Attributes of the folder the item is in (folderAttrib.* sort keys),
+    # joined only when they are used
+    folder_attrib_column: str | None = None
+    if any(key.name.startswith("folderAttrib.") for key in sort_keys):
+        if entity_type == "folder":
+            folder_attrib_column = "_listed_entity_attrib"
+        elif entity_type == "task":
+            sql_columns.append("px.attrib AS _folder_attrib")
+            folder_attrib_column = "_folder_attrib"
+        elif entity_type in ("product", "version"):
+            folder_id = "e.folder_id" if entity_type == "product" else "pd.folder_id"
+            sql_joins.append(
+                f"""
+                INNER JOIN project_{project_name}.exported_attributes AS fx
+                ON fx.folder_id = {folder_id}
+                """
+            )
+            sql_columns.append("fx.attrib AS _folder_attrib")
+            folder_attrib_column = "_folder_attrib"
+
     order_by: OrderBy = []
 
-    for sort_key, descending in get_sort_keys(sort_by):
+    for sort_key, descending in sort_keys:
         columns: list[str] = []
         if item_sort_by := ITEM_SORT_OPTIONS.get(sort_key):
             columns.append(item_sort_by)
@@ -509,6 +492,15 @@ async def get_entity_list_items(
         elif sort_key.startswith("entityAttrib."):
             attr_name = sort_key.removeprefix("entityAttrib.")
             attr_case = await get_attrib_sort_case(attr_name, "_listed_entity_attrib")
+            columns.append(f"({attr_case})")
+
+        elif sort_key.startswith("folderAttrib."):
+            if folder_attrib_column is None:
+                raise BadRequestException(
+                    f"Lists of {entity_type}s can't be sorted by folder attributes"
+                )
+            attr_name = sort_key.removeprefix("folderAttrib.")
+            attr_case = await get_attrib_sort_case(attr_name, folder_attrib_column)
             columns.append(f"({attr_case})")
 
         elif sort_key.startswith("entity"):
@@ -545,6 +537,33 @@ async def get_entity_list_items(
     ordering = ""
     cursor = "''"
     if not calculate_statistics and not calculate_specific_statistics:
+        # Items the user can't access have cursors referring to the item
+        # (EntityListItemEdge): page from the item's sort values
+        if item_id := decode_row_cursor(before or after):
+            _, _, cursor_columns = create_pagination(order_by)
+            row = await Postgres.fetchrow(
+                f"""
+                {"WITH " + ", ".join(sql_cte) if sql_cte else ""}
+                SELECT {cursor_columns} FROM (
+                    SELECT {", ".join(sql_columns)}
+                    FROM project_{project_name}.entity_list_items i
+                    {"".join(sql_joins)}
+                ) as sub
+                WHERE entity_list_id = $1 AND id = $2
+                """,
+                root.id,
+                item_id,
+            )
+            if row is None:
+                raise BadRequestException("Invalid cursor")
+            item_cursor = encode_cursor(
+                [row[f"cursor_{i}"] for i in range(len(order_by))]
+            )
+            if before:
+                before = item_cursor
+            else:
+                after = item_cursor
+
         ordering, paging_conds, cursor = create_pagination(
             order_by,
             first,

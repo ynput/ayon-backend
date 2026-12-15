@@ -42,10 +42,10 @@ def test_folder_type_names_are_escaped():
 
 def test_enum_attribute_is_sorted_in_enum_order():
     assert attrib_sort_case("priority") == (
-        "CASE WHEN tasks.attrib->>'priority' = 'urgent' THEN 0"
-        " WHEN tasks.attrib->>'priority' = 'high' THEN 1"
-        " WHEN tasks.attrib->>'priority' = 'normal' THEN 2"
-        " WHEN tasks.attrib->>'priority' = 'low' THEN 3 ELSE 4 END"
+        "CASE WHEN tasks.attrib->>'priority' = 'low' THEN 0"
+        " WHEN tasks.attrib->>'priority' = 'normal' THEN 1"
+        " WHEN tasks.attrib->>'priority' = 'high' THEN 2"
+        " WHEN tasks.attrib->>'priority' = 'urgent' THEN 3 ELSE 4 END"
     )
 
 

@@ -1,11 +1,11 @@
 from typing import Any
 
+from ayon_server.entities.project import clear_project_caches
 from ayon_server.enum.base_resolver import BaseEnumResolver
 from ayon_server.enum.enum_item import EnumItem
 from ayon_server.helpers.anatomy import get_project_anatomy
 from ayon_server.helpers.project_list import normalize_project_name
 from ayon_server.lib.postgres import Postgres
-from ayon_server.lib.redis import Redis
 from ayon_server.settings.anatomy import Anatomy
 from ayon_server.settings.anatomy.link_types import LinkType
 from ayon_server.types import AttributeType
@@ -89,5 +89,4 @@ class LinkTypesEnumResolver(BaseEnumResolver):
                 link_type,
                 {"color": item.color or "#808080", "style": style},
             )
-        await Redis.delete("project-anatomy", project_name)
-        await Redis.delete("project-data", project_name)
+        await clear_project_caches(project_name)

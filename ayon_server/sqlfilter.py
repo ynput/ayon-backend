@@ -446,8 +446,12 @@ def build_condition(c: QueryCondition, **kwargs) -> str:
         if type(value) is bool:
             if column_is_jsonb:
                 boolean_expr = f"coalesce({column}, 'false'::jsonb)::boolean"
-            else:
+            elif path[0] in column_map:
                 boolean_expr = f"coalesce({column}, FALSE)"
+            else:
+                # Boolean columns are NOT NULL (test_boolean_columns_are_not_null):
+                # a plain column keeps the planner's statistics, coalesce hides them
+                boolean_expr = column
             return boolean_expr if value else f"NOT {boolean_expr}"
         return f"{column} = {safe_value}"
     elif operator in ("like", "startswith", "endswith"):
@@ -469,6 +473,9 @@ def build_condition(c: QueryCondition, **kwargs) -> str:
     elif operator == "gte":
         return f"{column} >= {safe_value}"
     elif operator == "ne":
+        if type(value) is bool and not column_is_jsonb and path[0] not in column_map:
+            # NOT NULL boolean column, see eq
+            return f"NOT {column}" if value else column
         # NULL (unset) fields are not equal to the value either
         return f"{column} IS DISTINCT FROM {safe_value}"
 

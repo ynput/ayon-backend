@@ -40,6 +40,7 @@ from .common import (
     create_folder_access_list,
     get_has_links_conds,
     get_resolved_attrib_expression,
+    latest_comments_sql,
     resolve,
     sortdesc,
 )
@@ -344,35 +345,8 @@ async def get_folders(
         )
 
     if fields.any_endswith("latestComments"):
-        sql_columns.append(
-            f"""
-            (
-                SELECT json_agg(
-                    json_build_object(
-                        'activity_id', activity_id,
-                        'body', body,
-                        'author', author,
-                        'created_at', created_at
-                    )
-                    ORDER BY created_at DESC
-                )
-                FROM (
-                    SELECT
-                        activity_id,
-                        body,
-                        activity_data->>'author' AS author,
-                        created_at
-                    FROM project_{project_name}.activity_feed
-                    WHERE activity_type = 'comment'
-                    AND entity_type = 'folder'
-                    AND reference_type = 'origin'
-                    AND entity_id = folders.id
-                    ORDER BY created_at DESC
-                    LIMIT 5
-                ) x
-            )::text AS latest_comments
-            """
-        )
+        comments = latest_comments_sql(project_name, "folder", "folders.id")
+        sql_columns.append(f"{comments}::text AS latest_comments")
 
     #
     # Conditions

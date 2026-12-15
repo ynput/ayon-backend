@@ -1,6 +1,6 @@
 [project]
 name = "ayon-server"
-version = "1.17.11"
+version = "1.18.1"
 description = ""
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
@@ -22,7 +22,7 @@ dependencies = [
   "httpx >=0.28.1",
   "jinja2>=3.1.6",
   "loguru>=0.7.3",
-  "orjson >=3.11.7",
+  "meteorjson>=3.12,<4",
   "pillow >=12.1.1",
   "psutil >=7.2.2",
   "pydantic >=2.13,<3",
