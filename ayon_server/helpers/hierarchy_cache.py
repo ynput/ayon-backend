@@ -3,7 +3,6 @@ import gzip
 import time
 from typing import Any
 
-from ayon_server.entities.core.attrib import attribute_library
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
@@ -109,6 +108,9 @@ async def invalidate_hierarchy_cache(project_name: str) -> None:
 
 
 async def rebuild_hierarchy_cache(project_name: str) -> list[dict[str, Any]]:
+    # ayon_server.entities imports this module
+    from ayon_server.entities.core.attrib import attribute_library
+
     start_time = time.monotonic()
     generation = await Redis.get("project-folders-gen", project_name)
 
