@@ -1,4 +1,4 @@
-"""Frame of an uploaded video used for the version thumbnail."""
+"""Frame of an uploaded video used for an entity thumbnail."""
 
 import io
 import shutil
@@ -41,16 +41,17 @@ def make_video(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def upload(project: TempProject, video: bytes, **params: str) -> tuple[str, str]:
-    """Upload the video to a new version, return the version and file ids"""
+def upload(project: TempProject, video: bytes, **params: str) -> tuple[str, str, str]:
+    """Upload the video to a new version, return the version, file, and folder IDs."""
+    folder_id = project.create(
+        "folder",
+        name=f"folder_{uuid.uuid4().hex[:8]}",
+        folderType=project.folder_types[0],
+    )
     product_id = project.create(
         "product",
         name=f"product_{uuid.uuid4().hex[:8]}",
-        folderId=project.create(
-            "folder",
-            name=f"folder_{uuid.uuid4().hex[:8]}",
-            folderType=project.folder_types[0],
-        ),
+        folderId=folder_id,
         productType="review",
     )
     version_id = project.create("version", productId=product_id, version=1)
@@ -61,7 +62,7 @@ def upload(project: TempProject, video: bytes, **params: str) -> tuple[str, str]
         headers={"x-file-name": "review.mp4", "content-type": "video/mp4"},
     )
     assert response.status_code == 200, response.text
-    return version_id, response.json()["fileId"]
+    return version_id, response.json()["fileId"], folder_id
 
 
 def thumbnail_brightness(project: TempProject, version_id: str) -> float:
@@ -83,8 +84,8 @@ def test_thumbnail_frame_from_anatomy(temp_project: TempProject, tmp_path: Path)
     assert project.api.post(anatomy_url, json=anatomy).status_code == 204
 
     # the setting applies only to uploads asking for it (web interface)
-    default_version, _ = upload(project, video)
-    applied_version, _ = upload(project, video, applyThumbnailSettings="true")
+    default_version, _, _ = upload(project, video)
+    applied_version, _, _ = upload(project, video, applyThumbnailSettings="true")
 
     assert thumbnail_brightness(project, default_version) < 30
     assert thumbnail_brightness(project, applied_version) > 220
@@ -92,7 +93,9 @@ def test_thumbnail_frame_from_anatomy(temp_project: TempProject, tmp_path: Path)
 
 def test_thumbnail_from_player_frame(temp_project: TempProject, tmp_path: Path):
     project = temp_project
-    version_id, file_id = upload(project, make_video(tmp_path / "review.mp4"))
+    version_id, file_id, folder_id = upload(
+        project, make_video(tmp_path / "review.mp4")
+    )
     url = f"/api/projects/{project.name}/versions/{version_id}/thumbnail/fromFile"
 
     response = project.api.post(url, json={"fileId": file_id, "timestamp": 3.9})
@@ -101,3 +104,7 @@ def test_thumbnail_from_player_frame(temp_project: TempProject, tmp_path: Path):
 
     response = project.api.post(url, json={"fileId": "0" * 32, "timestamp": 1.0})
     assert response.status_code == 404
+
+    folder_url = f"/api/projects/{project.name}/folders/{folder_id}/thumbnail/fromFile"
+    response = project.api.post(folder_url, json={"fileId": file_id, "timestamp": 3.9})
+    assert response.status_code == 200, response.text
