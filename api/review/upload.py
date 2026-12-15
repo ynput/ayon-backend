@@ -26,22 +26,14 @@ async def upload_reviewable(
     x_file_name: XFileName,
     content_type: XContentType,
     label: str | None = Query(None, description="Label", alias="label"),
-    apply_thumbnail_settings: bool = Query(
-        False,
-        description="Create the thumbnail from the video frame selected "
-        "in the project anatomy (reviewables). The first frame is used otherwise.",
-        alias="applyThumbnailSettings",
-    ),
 ) -> ReviewableModel:
     """Uploads a reviewable for a given version."""
 
     version = await VersionEntity.load(project_name, version_id)
     await version.ensure_create_access(user)
 
-    duration_split = None
-    if apply_thumbnail_settings:
-        anatomy = await get_project_anatomy(project_name)
-        duration_split = anatomy.reviewables.thumbnail_frame_position
+    anatomy = await get_project_anatomy(project_name)
+    duration_split = anatomy.reviewables.thumbnail_frame_position
 
     file_id = create_uuid()
     content_disposition = f'inline; filename="{x_file_name}"'
