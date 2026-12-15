@@ -50,35 +50,34 @@ def get_thumbnail_timestamp(
     return min(duration * duration_split, last_frame)
 
 
-async def create_thumbnail_at(
-    video_path: str,
-    timestamp: float | None,
-    *,
-    thumbnail: bool = True,
-) -> bytes:
-    """Create a thumbnail at `timestamp`, fall back to the first frame."""
-    if timestamp is not None:
-        try:
-            if content := await create_video_thumbnail(
-                video_path, timestamp=timestamp, thumbnail=thumbnail
-            ):
-                return content
-        except Exception as e:
-            logger.warning(f"Unable to create thumbnail at {timestamp}s: {e}")
-    return await create_video_thumbnail(video_path, thumbnail=thumbnail)
-
-
 async def create_video_thumbnail(
     video_path: str,
     *,
     timestamp: float | None = None,
     thumbnail: bool = True,
 ) -> bytes:
-    """Create a thumbnail image for a video file.
+    """Create a thumbnail image, falling back to the first frame if needed.
 
     Returns the thumbnail image as bytes.
     """
+    if timestamp is not None:
+        try:
+            if content := await _extract_video_thumbnail(
+                video_path, timestamp=timestamp, thumbnail=thumbnail
+            ):
+                return content
+        except Exception as e:
+            logger.warning(f"Unable to create thumbnail at {timestamp}s: {e}")
 
+    return await _extract_video_thumbnail(video_path, thumbnail=thumbnail)
+
+
+async def _extract_video_thumbnail(
+    video_path: str,
+    *,
+    timestamp: float | None = None,
+    thumbnail: bool = True,
+) -> bytes:
     async with PREVIEW_SEMAPHORE:
         async with aiofiles.tempfile.NamedTemporaryFile(
             suffix=".jpg", delete=True
@@ -219,7 +218,9 @@ async def obtain_file_preview(
                 file_data.get("mediaInfo") or {}, duration_split
             )
         try:
-            pvw_bytes = await create_thumbnail_at(path, timestamp, thumbnail=thumbnail)
+            pvw_bytes = await create_video_thumbnail(
+                path, timestamp=timestamp, thumbnail=thumbnail
+            )
         except Exception as e:
             logger.error(
                 f"Error creating preview for {project_name}/{file_id}: {str(e)}"

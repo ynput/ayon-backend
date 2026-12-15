@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ayon_server.helpers.preview import create_thumbnail_at, get_thumbnail_timestamp
+from ayon_server.helpers.preview import create_video_thumbnail, get_thumbnail_timestamp
 
 VIDEO = {"duration": 10.0, "frameRate": 25.0}
 
@@ -34,11 +34,13 @@ class TestGetThumbnailTimestamp:
         assert get_thumbnail_timestamp({"duration": 10.0}, 1.0) == 10.0
 
 
-class TestCreateThumbnailAt:
+class TestCreateVideoThumbnail:
     def run(self, timestamp, side_effect):
         mock = AsyncMock(side_effect=side_effect)
-        with patch("ayon_server.helpers.preview.create_video_thumbnail", mock):
-            result = asyncio.run(create_thumbnail_at("video.mp4", timestamp))
+        with patch("ayon_server.helpers.preview._extract_video_thumbnail", mock):
+            result = asyncio.run(
+                create_video_thumbnail("video.mp4", timestamp=timestamp)
+            )
         return result, [call.kwargs.get("timestamp") for call in mock.call_args_list]
 
     def test_uses_timestamp(self):
