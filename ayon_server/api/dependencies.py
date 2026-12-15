@@ -726,8 +726,11 @@ def throttle(limit: int = 10, window: int = 60) -> Callable[[Request], Awaitable
         key = f"{endpoint}:{ip}"
         current = await Redis.incr("rate-limit", key)
 
-        if current == 1:
-            # first increment, set TTL
+        # A retried INCR (or a failed EXPIRE) can leave the key without a TTL
+        if current == 1 or (
+            current > limit
+            and await Redis.redis_pool.ttl(f"{Redis.prefix}rate-limit-{key}") == -1
+        ):
             await Redis.expire("rate-limit", key, window)
 
         if current > limit:
