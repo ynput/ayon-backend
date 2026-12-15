@@ -3,7 +3,6 @@ from typing import Any, Literal
 
 from ayon_server.addons import AddonLibrary, BaseServerAddon
 from ayon_server.exceptions import NotFoundException
-from ayon_server.lib.postgres import Postgres
 from ayon_server.settings import BaseSettingsModel
 from ayon_server.settings.set_addon_settings import set_addon_settings
 from ayon_server.types import Field, OPModel
@@ -37,33 +36,6 @@ def get_settings_source_addon(
             return source_addon
 
     raise NotFoundException(f"Addon {addon_name} {addon_version} not found")
-
-
-async def get_stored_settings_versions(
-    addon_name: str,
-    project_name: str | None = None,
-) -> list[str]:
-    """Return addon versions that have stored overrides in the database.
-
-    Studio overrides are always included, project overrides of the given
-    project too when `project_name` is set.
-    """
-
-    query = """
-        SELECT DISTINCT addon_version FROM public.settings
-        WHERE addon_name = $1
-    """
-    if project_name:
-        query += f"""
-            UNION
-            SELECT DISTINCT addon_version FROM project_{project_name}.settings
-            WHERE addon_name = $1
-        """
-    try:
-        rows = await Postgres.fetch(query, addon_name)
-    except Postgres.UndefinedTableError:
-        raise NotFoundException(f"Project {project_name} does not exist") from None
-    return [row["addon_version"] for row in rows]
 
 
 class ModifyOverridesRequestModel(OPModel):

@@ -22,7 +22,6 @@ from ayon_server.types import PROJECT_NAME_REGEX, Field, OPModel
 from .common import (
     ModifyOverridesRequestModel,
     get_settings_source_addon,
-    get_stored_settings_versions,
     pin_override,
     remove_override,
 )
@@ -52,7 +51,22 @@ async def get_addon_settings_versions(
     if not user.is_manager:
         raise ForbiddenException
 
-    versions = await get_stored_settings_versions(addon_name, project_name)
+    query = """
+        SELECT DISTINCT addon_version FROM public.settings
+        WHERE addon_name = $1
+    """
+    if project_name:
+        query += f"""
+            UNION
+            SELECT DISTINCT addon_version FROM project_{project_name}.settings
+            WHERE addon_name = $1
+        """
+    try:
+        rows = await Postgres.fetch(query, addon_name)
+    except Postgres.UndefinedTableError:
+        raise NotFoundException(f"Project {project_name} does not exist") from None
+
+    versions = [row["addon_version"] for row in rows]
     return SettingsVersionsResponseModel(versions=versions)
 
 
