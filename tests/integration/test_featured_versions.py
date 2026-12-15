@@ -4,6 +4,7 @@ Everything runs in a project schema created in a transaction,
 which is rolled back at the end.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -28,6 +29,13 @@ VERSIONS = [
     ("p3", 2, "In progress"),
     ("p3", 1, "Approved"),
 ]
+
+# Inactive versions (product, version). They are featured like the others,
+# unless a candidate condition limits the candidates by the active state:
+# p1: latest v3 and v1 (the hero points to it) are inactive
+# p2: latest v2 is inactive
+# p3: latest v3 (also the latest done) is inactive
+INACTIVE = {("p1", 1), ("p1", 3), ("p2", 2), ("p3", 3)}
 
 STATUSES = {"Approved": "done", "In progress": "in_progress"}
 
@@ -76,17 +84,31 @@ async def _create_project() -> None:
     for product, version, status in VERSIONS:
         await Postgres.execute(
             """
-            INSERT INTO versions (id, product_id, version, status)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO versions (id, product_id, version, status, active)
+            VALUES ($1, $2, $3, $4, $5)
             """,
             _uuid(f"{product}v{version}"),
             _uuid(product),
             version,
             status,
+            (product, version) not in INACTIVE,
         )
 
 
-async def _featured(flags: list[str]) -> dict[str | None, str | None]:
+def _condition(template: str | None) -> Callable[[str], str] | None:
+    if template is None:
+        return None
+    return lambda alias: template.format(c=alias)
+
+
+async def _featured(
+    flags: list[str], candidate_condition: str | None = None
+) -> dict[str | None, str | None]:
+    """Featured version of each product.
+
+    `candidate_condition` is a condition on the candidate versions,
+    with `{c}` in place of their alias.
+    """
     from ayon_server.graphql.resolvers.featured_versions import (
         done_statuses_cte,
         featured_version_id,
@@ -98,7 +120,9 @@ async def _featured(flags: list[str]) -> dict[str | None, str | None]:
         async with Postgres.transaction():
             await _create_project()
             aliases, featured_id = featured_version_id(flags)
-            joins = featured_version_joins(PROJECT, "e")
+            joins = featured_version_joins(
+                PROJECT, "e", _condition(candidate_condition)
+            )
             rows = await Postgres.fetch(
                 f"""
                 WITH {done_statuses_cte(PROJECT)}
@@ -133,6 +157,42 @@ def _id(product: str, version: int | None) -> str | None:
 )
 def test_featured_version_per_product(run, flags, p1, p2, p3):
     assert run(_featured(flags)) == {
+        _uuid("p1"): _id("p1", p1),
+        _uuid("p2"): _id("p2", p2),
+        _uuid("p3"): _id("p3", p3),
+    }
+
+
+@pytest.mark.parametrize(
+    "flags, p1, p2, p3",
+    [
+        (["latest"], 2, 1, 2),
+        (["latestDone"], 2, None, 1),
+        # The hero points to the inactive v1
+        (["hero"], None, None, None),
+        (["latestDone", "latest"], 2, 1, 1),
+        (["hero", "latestDone", "latest"], 2, 1, 1),
+        (["latest", "hero"], 2, 1, 2),
+    ],
+)
+def test_featured_active_version_per_product(run, flags, p1, p2, p3):
+    assert run(_featured(flags, "{c}.active")) == {
+        _uuid("p1"): _id("p1", p1),
+        _uuid("p2"): _id("p2", p2),
+        _uuid("p3"): _id("p3", p3),
+    }
+
+
+@pytest.mark.parametrize(
+    "flags, p1, p2, p3",
+    [
+        (["latest"], 3, 2, 3),
+        (["latestDone"], 1, None, 3),
+        (["hero"], 1, None, None),
+    ],
+)
+def test_featured_inactive_version_per_product(run, flags, p1, p2, p3):
+    assert run(_featured(flags, "NOT {c}.active")) == {
         _uuid("p1"): _id("p1", p1),
         _uuid("p2"): _id("p2", p2),
         _uuid("p3"): _id("p3", p3),

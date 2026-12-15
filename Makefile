@@ -26,7 +26,7 @@ test:
 
 # Requires Postgres (configured using AYON_POSTGRES_URL)
 test-integration:
-	uv run pytest tests/integration
+	AYON_POSTGRES_URL=$${AYON_POSTGRES_URL:-postgres://ayon:ayon@localhost:5432/ayon} AYON_REDIS_URL=$${AYON_REDIS_URL:-redis://localhost:6379} uv run pytest tests/integration
 
 # Requires a running server (AYON_API_URL and AYON_API_KEY)
 test-api:
