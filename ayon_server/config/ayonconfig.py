@@ -108,6 +108,27 @@ class AyonConfig(BaseModel):
         examples=[20],
     )
 
+    redis_health_check_interval: int = Field(
+        30,
+        ge=0,
+        description=(
+            "Ping a pooled Redis connection before using it when it has been "
+            "idle for longer than this many seconds. Detects connections to "
+            "a Redis master that is gone (e.g. after a failover). 0 disables it."
+        ),
+        examples=[30],
+    )
+
+    redis_retries: int = Field(
+        3,
+        ge=0,
+        description=(
+            "How many times a Redis command is retried on a new connection "
+            "after a connection error or timeout"
+        ),
+        examples=[3],
+    )
+
     postgres_url: str = Field(
         default="postgres://ayon:ayon@postgres/ayon",
         description="Connection string for Postgres.",
