@@ -202,27 +202,24 @@ class Session:
                 session.last_used = time.time()
                 await cls.store(session)
             else:
-                # Imported here: serverconfig imports entities, which import
-                # this module (circular import at module level)
-                from ayon_server.config.serverconfig import (
-                    get_authentication_config,
-                )
-
-                auth_config = await get_authentication_config()
-                if auth_config.check_session_ip:
-                    real_ip = get_real_ip_from_request(request)
-                    allowed_ranges = parse_ip_ranges(
-                        auth_config.session_ip_allowed_ranges
+                real_ip = get_real_ip_from_request(request)
+                if session.client_info.ip != real_ip and not is_internal_ip(real_ip):
+                    # Read the configuration only when the IP has changed,
+                    # not on every request. Imported here: serverconfig
+                    # imports entities, which import this module.
+                    from ayon_server.config.serverconfig import (
+                        get_authentication_config,
                     )
-                    if not is_internal_ip(real_ip):
-                        if session.client_info.ip != real_ip and not (
-                            is_same_ip_range(
-                                session.client_info.ip, real_ip, allowed_ranges
-                            )
-                        ):
-                            r = f"Stored: {session.client_info.ip}, current: {real_ip}"
-                            await cls.delete(token, f"Client IP mismatch: {r}")
-                            return None
+
+                    auth_config = await get_authentication_config()
+                    if auth_config.check_session_ip and not is_same_ip_range(
+                        session.client_info.ip,
+                        real_ip,
+                        parse_ip_ranges(auth_config.session_ip_allowed_ranges),
+                    ):
+                        r = f"Stored: {session.client_info.ip}, current: {real_ip}"
+                        await cls.delete(token, f"Client IP mismatch: {r}")
+                        return None
 
                 # Site ID change refreshes client metadata,
                 # but must never rebind the session to a new IP

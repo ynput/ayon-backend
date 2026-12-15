@@ -103,3 +103,25 @@ async def test_server_config_can_switch_the_check_off(
     set_server_config(fake_redis, check_session_ip=False)
     session = await Session.create(make_user(), make_request("1.1.1.10"))
     assert await Session.check(session.token, make_request("2.2.2.2")) is not None
+
+
+@pytest.mark.anyio
+async def test_config_is_not_read_when_ip_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ayon_server.config import serverconfig
+
+    session = await Session.create(make_user(), make_request("1.1.1.10"))
+    calls = 0
+    original = serverconfig.get_authentication_config
+
+    async def counting() -> AuthenticationModel:
+        nonlocal calls
+        calls += 1
+        return await original()
+
+    monkeypatch.setattr(serverconfig, "get_authentication_config", counting)
+    assert await Session.check(session.token, make_request("1.1.1.10")) is not None
+    assert calls == 0
+    assert await Session.check(session.token, make_request("2.2.2.2")) is None
+    assert calls == 1
