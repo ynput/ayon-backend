@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import os
 import traceback
+import typing
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -238,8 +239,9 @@ def remove_addon_version_endpoints(
 def _clear_fastapi_caches() -> None:
     """Drop FastAPI's caches of endpoint functions and models.
 
-    They are bounded, but would keep an unloaded addon version's code alive
-    until evicted. Missing ones (other FastAPI versions) are skipped.
+    They (and typing's) are bounded, but would keep an unloaded addon
+    version's code alive until evicted. Missing ones (other FastAPI
+    versions) are skipped.
     """
     from fastapi._compat import v2
     from fastapi.dependencies import models
@@ -252,6 +254,9 @@ def _clear_fastapi_caches() -> None:
     ):
         if cache_clear := getattr(cached, "cache_clear", None):
             cache_clear()
+    # typing caches the Annotated[Model, ...] aliases FastAPI builds for params
+    for cache_clear in getattr(typing, "_cleanups", []):
+        cache_clear()
 
 
 def unsubscribe_addon_hooks(addon: BaseServerAddon) -> None:

@@ -136,9 +136,13 @@ def forget_addon_namespace(name: str) -> None:
     For an addon version that was torn down and unloaded, so that its
     code can be garbage collected. Nothing may run its code afterwards.
     """
-    _ADDON_REGISTRY.pop(name, None)
+    package = f"{name}-package"  # package.py, see AddonDefinition.init_addon
+    for ns in (name, package):
+        _ADDON_REGISTRY.pop(ns, None)
     prefix = f"{name}."
-    for mod_name in [m for m in sys.modules if m == name or m.startswith(prefix)]:
+    for mod_name in [
+        m for m in sys.modules if m in (name, package) or m.startswith(prefix)
+    ]:
         sys.modules.pop(mod_name, None)
 
 

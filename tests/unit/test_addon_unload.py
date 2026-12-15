@@ -28,6 +28,7 @@ SERVER = """
 import asyncio
 
 from fastapi import APIRouter
+from pydantic import BaseModel
 
 from ayon_server.addons import BaseServerAddon
 from ayon_server.events import EventStream
@@ -39,6 +40,15 @@ WORKERS = []  # background tasks of every instance, read by the tests
 @router.get("/routed")
 async def routed():
     return {{"routed": True}}
+
+
+class Payload(BaseModel):
+    name: str
+
+
+@router.post("/routed")
+async def post_routed(payload: Payload) -> Payload:
+    return payload
 
 
 async def module_handler(event):
@@ -184,8 +194,14 @@ async def test_memory_freed(addons_dir: Path, app: FastAPI) -> None:
     """Nothing keeps the unloaded version, its class or its modules alive"""
     addon = AddonLibrary.addon("foo", "1.0.0")
     namespace = type(addon).__module__.split(".")[0]
-    refs = [weakref.ref(addon), weakref.ref(type(addon))]
-    TestClient(app).get("/api/addons/foo/1.0.0/routed")  # build route caches
+    payload = sys.modules[
+        type(addon).__module__
+    ].Payload  # FastAPI wraps it in typing.Annotated
+    refs = [weakref.ref(addon), weakref.ref(type(addon)), weakref.ref(payload)]
+    del payload
+    client = TestClient(app)
+    client.get("/api/addons/foo/1.0.0/routed")  # build route caches
+    client.post("/api/addons/foo/1.0.0/routed", json={"name": "x"})
     app.openapi()
     del addon
 
@@ -193,8 +209,8 @@ async def test_memory_freed(addons_dir: Path, app: FastAPI) -> None:
     del (await unload(app))[:]
     await asyncio.sleep(0)  # the loop drops its callbacks of the finished task
     gc.collect()
-    assert [ref() for ref in refs] == [None, None]
-    assert not [m for m in sys.modules if m.split(".")[0] == namespace]
+    assert [ref() for ref in refs] == [None, None, None]
+    assert not [m for m in sys.modules if m.startswith(namespace)]  # with -package
 
 
 async def test_without_teardown_needs_restart(
