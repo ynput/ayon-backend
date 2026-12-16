@@ -1,5 +1,6 @@
 """Project-manager permissions, grant administration, and entity access."""
 
+import base64
 import time
 import uuid
 from collections.abc import Iterator
@@ -489,3 +490,53 @@ def test_scoped_team_management(
         assert response.status_code == 204, response.text
         response = access.user.delete(f"{url}/lighting")
         assert response.status_code == 204, response.text
+
+
+@pytest.mark.parametrize("action", ["overwrite", "delete"])
+def test_scoped_file_ownership_bypass(
+    project_manager_access: ProjectManagerAccess, action: str
+) -> None:
+    access = project_manager_access
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        url = f"/api/projects/{project.name}/files"
+        headers = {"Content-Type": "text/plain", "X-File-Name": "example.txt"}
+        response = access.api.post(url, content=b"original", headers=headers)
+        assert response.status_code == 201, response.text
+        file_id = response.json()["id"]
+        if action == "overwrite":
+            response = access.user.post(
+                url, content=b"updated", headers={**headers, "X-File-Id": file_id}
+            )
+            assert response.status_code == (201 if allowed else 403), response.text
+            stored = access.api.get(f"{url}/{file_id}")
+            assert stored.status_code == 200, stored.text
+            assert stored.content == (b"updated" if allowed else b"original")
+        else:
+            response = access.user.delete(f"{url}/{file_id}")
+            assert response.status_code == (200 if allowed else 403), response.text
+            stored = access.api.get(f"{url}/{file_id}")
+            assert stored.status_code == (404 if allowed else 200), stored.text
+
+
+def test_scoped_arbitrary_thumbnails(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    image = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+        "YAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    )
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        url = f"/api/projects/{project.name}/thumbnails/{uuid.uuid4().hex}"
+        response = access.api.put(
+            url, content=image, headers={"Content-Type": "image/png"}
+        )
+        assert response.status_code == 200, response.text
+        response = access.user.get(url)
+        assert response.status_code == (200 if allowed else 403), response.text
+        response = access.user.put(
+            url, content=image, headers={"Content-Type": "image/png"}
+        )
+        assert response.status_code == (200 if allowed else 403), response.text

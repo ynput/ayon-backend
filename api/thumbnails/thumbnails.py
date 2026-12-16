@@ -208,11 +208,11 @@ async def update_thumbnail(
     """Create or update a thumbnail with a specific ID.
 
     This endpoint is used to create or update a thumbnail by its ID.
-    Since this is can be an security issue, this endpoint is only available
-    to users with the `manager` role or higher.
+    Only global managers and managers of this project may update arbitrary
+    thumbnails.
     """
 
-    if not user.is_manager:  # TBD
+    if not (user.is_manager or user.is_project_manager(project_name)):
         raise ForbiddenException("Only managers can update arbitrary thumbnails")
     payload = await body_from_request(request)
     affected_entities = await store_thumbnail(
@@ -243,10 +243,10 @@ async def get_thumbnail(
     """Get a thumbnail by its ID.
 
     This endpoint is used to retrieve a thumbnail by its ID.
-    Since this is can be an security issue, this endpoint is only available
-    to users with the `manager` role or higher.
+    Only global managers and managers of this project may retrieve arbitrary
+    thumbnails.
     """
-    if not user.is_manager:  # TBD
+    if not (user.is_manager or user.is_project_manager(project_name)):
         raise ForbiddenException("Only managers can access arbitrary thumbnails")
 
     return await _retrieve_thumbnail(
