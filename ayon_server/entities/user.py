@@ -390,6 +390,18 @@ class UserEntity(TopLevelEntity[UserModel]):
             or data.get("isService", False)
         )
 
+    def is_project_manager(self, project_name: str) -> bool:
+        """Return management rights for a project, never for studio scope.
+
+        As with permissions(), missing project membership raises ForbiddenException
+        for non-manager users.
+        """
+        if not project_name or project_name == "_" or self.is_guest:
+            return False
+        if self.is_manager:
+            return True
+        return self.permissions(project_name.lower()).project.manage
+
     def check_permissions(
         self, key: str, project_name: str | None = None, **kwargs: Any
     ) -> None:
