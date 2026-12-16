@@ -390,3 +390,41 @@ def test_scoped_force_delete(
             ("version", version_id),
         ):
             assert project.exists(entity_type, entity_id) is not allowed
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_scoped_force_update(
+    project_manager_access: ProjectManagerAccess, force: bool
+) -> None:
+    access = project_manager_access
+    for project in (access.project_a, access.project_b):
+        folder_id = project.create(
+            "folder", name="published", folder_type=project.folder_types[0]
+        )
+        product_id = project.create(
+            "product", name="renderMain", product_type="render", folder_id=folder_id
+        )
+        project.create("version", version=1, product_id=product_id)
+        allowed = project is access.project_a and force
+
+        response = access.user.post(
+            f"/api/projects/{project.name}/operations",
+            json={
+                "operations": [
+                    {
+                        "type": "update",
+                        "entityType": "folder",
+                        "entityId": folder_id,
+                        "data": {"name": "renamed"},
+                        "force": force,
+                    }
+                ]
+            },
+        )
+        assert response.status_code == 200, response.text
+        result = response.json()["operations"][0]
+        assert result["success"] is allowed, result
+        assert result["status"] == (204 if allowed else 403), result
+        assert project.get("folder", folder_id)["name"] == (
+            "renamed" if allowed else "published"
+        )
