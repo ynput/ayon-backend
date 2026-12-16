@@ -3,6 +3,10 @@ from typing import Annotated
 from fastapi import BackgroundTasks, Query
 
 from ayon_server.access.permissions import Permissions
+from ayon_server.access.project_management import (
+    ensure_management_group_unchanged,
+    lock_project_management,
+)
 from ayon_server.api.dependencies import (
     AccessGroupName,
     CurrentUser,
@@ -205,6 +209,7 @@ async def save_access_group(
     """Create or update an access group.
 
     Use `_` as a project name to save a global access group.
+    Only global managers may change a group's project management grant.
     """
 
     if not user.is_manager:
@@ -216,23 +221,29 @@ async def save_access_group(
 
     scope = "public" if project_name == "_" else f"project_{project_name}"
 
-    try:
-        await Postgres.execute(
-            f"""
-            INSERT INTO {scope}.access_groups (name, data)
-            VALUES ($1, $2)
-            ON CONFLICT (name)
-            DO UPDATE SET data = $2
-            """,
-            access_group_name,
-            data.model_dump(),
-        )
-    except Exception:
-        # TODO: which exception is raised?
-        log_traceback()
-        raise ConstraintViolationException(
-            f"Unable to add access group {access_group_name}"
-        ) from None
+    async with Postgres.transaction():
+        await lock_project_management([project_name])
+        if not user.is_manager:
+            await ensure_management_group_unchanged(
+                project_name, access_group_name, data
+            )
+        try:
+            await Postgres.execute(
+                f"""
+                INSERT INTO {scope}.access_groups (name, data)
+                VALUES ($1, $2)
+                ON CONFLICT (name)
+                DO UPDATE SET data = $2
+                """,
+                access_group_name,
+                data.model_dump(),
+            )
+        except Exception:
+            # TODO: which exception is raised?
+            log_traceback()
+            raise ConstraintViolationException(
+                f"Unable to add access group {access_group_name}"
+            ) from None
 
     description = f"Updated access group {access_group_name}"
     await EventStream.dispatch(
@@ -252,7 +263,10 @@ async def delete_access_group(
     project_name: ProjectNameOrUnderscore,
     background_tasks: BackgroundTasks,
 ):
-    """Delete an access group"""
+    """Delete an access group.
+
+    Only global managers may delete overrides that change management grants.
+    """
 
     if not user.is_manager:
         if project_name == "_":
@@ -269,8 +283,14 @@ async def delete_access_group(
         SELECT name FROM deleted
     """
 
-    if not await Postgres.fetch(query, access_group_name):
-        raise NotFoundException(f"Access group {access_group_name} not found")
+    async with Postgres.transaction():
+        await lock_project_management([project_name])
+        if not user.is_manager:
+            await ensure_management_group_unchanged(
+                project_name, access_group_name, None
+            )
+        if not await Postgres.fetch(query, access_group_name):
+            raise NotFoundException(f"Access group {access_group_name} not found")
 
     if schema == "public":
         background_tasks.add_task(clean_up_user_access_groups)

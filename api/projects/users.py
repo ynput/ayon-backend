@@ -1,5 +1,9 @@
 import copy
 
+from ayon_server.access.project_management import (
+    ensure_management_membership_unchanged,
+    lock_project_management,
+)
 from ayon_server.api.dependencies import (
     AllowProjectSkeleton,
     CurrentUser,
@@ -60,6 +64,7 @@ async def update_project_user(
 
     This endpoint is used to update a user's access groups for a project.
     The invoking user must have the "project.access" permission for the project.
+    Only global managers may grant or revoke project management rights.
 
     The access groups are a list of strings. The user's access groups
     for the project will be set to this list.
@@ -71,8 +76,14 @@ async def update_project_user(
     user.check_permissions("project.access", project_name, write=True)
 
     async with Postgres.transaction():
+        if not user.is_manager:
+            await lock_project_management([project_name])
         target_user = await UserEntity.load(user_name, for_update=True)
         target_user_ag = copy.deepcopy(target_user.data.get("accessGroups", {}))
+        if not user.is_manager:
+            await ensure_management_membership_unchanged(
+                project_name, target_user_ag.get(project_name, []), access_groups
+            )
         if not access_groups:
             target_user_ag.pop(project_name, None)
         else:

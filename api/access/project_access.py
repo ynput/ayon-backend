@@ -4,6 +4,10 @@ from typing import Annotated
 
 from fastapi import Body
 
+from ayon_server.access.project_management import (
+    ensure_management_membership_unchanged,
+    lock_project_management,
+)
 from ayon_server.api.dependencies import CurrentUser
 from ayon_server.api.responses import EmptyResponse
 from ayon_server.auth.session import Session
@@ -50,6 +54,8 @@ async def set_projects_access(
     To revoke access, set `projectName` to `[]`
     Projects not present in the payload will not be affected
 
+    Only global managers may grant or revoke project management rights.
+
     """
 
     # Skeleton (planning) projects take access groups too
@@ -73,8 +79,24 @@ async def set_projects_access(
             sessions[user_name].append(session.token)
 
     async with Postgres.transaction():
-        for user_name, project_access in payload.items():
+        if not current_user.is_manager:
+            await lock_project_management(
+                [name for name in projects_to_check if name in all_project_names]
+            )
+        target_users = {}
+        for user_name in sorted(payload):
             user = await UserEntity.load(user_name, for_update=True)
+            target_users[user_name] = user
+            if not current_user.is_manager:
+                existing_groups = user.data.get("accessGroups", {})
+                for project_name, groups in payload[user_name].items():
+                    if project_name in all_project_names:
+                        await ensure_management_membership_unchanged(
+                            project_name, existing_groups.get(project_name, []), groups
+                        )
+
+        for user_name, project_access in payload.items():
+            user = target_users[user_name]
             access_groups = copy.deepcopy(user.data.get("accessGroups", {}))
 
             for project_name, project_access_groups in project_access.items():

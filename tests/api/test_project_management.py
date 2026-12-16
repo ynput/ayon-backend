@@ -1,4 +1,4 @@
-"""Project-manager permission reporting, without changing authorization behavior."""
+"""Project-manager permission reporting and delegated grant administration."""
 
 import time
 import uuid
@@ -141,3 +141,80 @@ def test_project_management_grant_and_revoke(
 
         assert access.permissions(access.project_a)["project"]["manage"] is manage
         assert access.permissions(access.project_b)["project"]["manage"] is False
+
+
+@pytest.fixture
+def project_access_admin(
+    project_manager_access: ProjectManagerAccess,
+) -> ProjectManagerAccess:
+    access = project_manager_access
+    response = access.api.put(
+        f"/api/accessGroups/{access.group}/{access.project_a.name}",
+        json={"project": {"manage": True, "access": 2}},
+    )
+    assert response.status_code == 204, response.text
+    deadline = time.monotonic() + 10
+    while True:
+        permissions = access.permissions(access.project_a)
+        if permissions["project"]["access"] == 2:
+            return access
+        assert time.monotonic() < deadline, permissions
+        time.sleep(0.1)
+
+
+@pytest.mark.parametrize("change", ["grant", "revoke", "inherit", "ordinary"])
+def test_delegated_group_changes(
+    project_access_admin: ProjectManagerAccess, change: str
+) -> None:
+    access = project_access_admin
+    group = f"apitest_{uuid.uuid4().hex[:8]}"
+    global_url = f"/api/accessGroups/{group}/_"
+    project_url = f"/api/accessGroups/{group}/{access.project_a.name}"
+    before = change == "revoke"
+    response = access.api.put(
+        global_url, json={"project": {"manage": change == "inherit"}}
+    )
+    assert response.status_code == 204, response.text
+    try:
+        response = access.api.put(project_url, json={"project": {"manage": before}})
+        assert response.status_code == 204, response.text
+
+        if change == "inherit":
+            response = access.user.delete(project_url)
+        else:
+            response = access.user.put(
+                project_url,
+                json={"project": {"manage": change == "grant", "anatomy": 2}},
+            )
+        expected = 204 if change == "ordinary" else 403
+        assert response.status_code == expected, response.text
+        response = access.api.get(project_url)
+        assert response.status_code == 200, response.text
+        assert response.json()["project"]["manage"] is before
+        if change == "ordinary":
+            assert response.json()["project"]["anatomy"] == 2
+    finally:
+        response = access.api.delete(project_url)
+        assert response.status_code == 204, response.text
+        response = access.api.delete(global_url)
+        assert response.status_code == 204, response.text
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_delegated_membership_cannot_revoke_management(
+    project_access_admin: ProjectManagerAccess, bulk: bool
+) -> None:
+    access = project_access_admin
+    response = access.user.get("/api/users/me")
+    assert response.status_code == 200, response.text
+    user_name = response.json()["name"]
+    if bulk:
+        response = access.user.post(
+            "/api/access", json={user_name: {access.project_a.name: []}}
+        )
+    else:
+        response = access.user.patch(
+            f"/api/projects/{access.project_a.name}/users/{user_name}", json=[]
+        )
+    assert response.status_code == 403, response.text
+    assert access.permissions(access.project_a)["project"]["manage"] is True
