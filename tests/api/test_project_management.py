@@ -458,7 +458,7 @@ def test_scoped_project_metadata(
         assert response.status_code == (204 if allowed else 403), response.text
         stored = access.api.get(url)
         assert stored.status_code == 200, stored.text
-        assert (stored.json()["label"] == "Managed project") is allowed
+        assert (stored.json().get("label") == "Managed project") is allowed
 
     url = f"/api/projects/{access.project_a.name}"
     before = access.api.get(url).json()
@@ -473,8 +473,7 @@ def test_scoped_project_metadata(
         response = access.user.patch(url, json=payload)
         assert response.status_code == 403, response.text
     after = access.api.get(url).json()
-    for key in ("label", "active", "config", "data", "library", "code"):
-        assert after[key] == before[key]
+    assert after == before
 
 
 def test_scoped_team_management(
@@ -525,13 +524,13 @@ def test_scoped_file_ownership_bypass(
                 url, content=b"updated", headers={**headers, "X-File-Id": file_id}
             )
             assert response.status_code == (201 if allowed else 403), response.text
-            stored = access.api.get(f"{url}/{file_id}")
+            stored = access.api.get(f"{url}/{file_id}", follow_redirects=True)
             assert stored.status_code == 200, stored.text
             assert stored.content == (b"updated" if allowed else b"original")
         else:
             response = access.user.delete(f"{url}/{file_id}")
-            assert response.status_code == (200 if allowed else 403), response.text
-            stored = access.api.get(f"{url}/{file_id}")
+            assert response.status_code == (204 if allowed else 403), response.text
+            stored = access.api.get(f"{url}/{file_id}", follow_redirects=True)
             assert stored.status_code == (404 if allowed else 200), stored.text
 
 
@@ -626,7 +625,7 @@ def test_scoped_list_folder_ownership(
             )
         else:
             response = access.user.delete(f"{url}/{folder_id}")
-        assert response.status_code == (200 if allowed else 403), response.text
+        assert response.status_code == (204 if allowed else 403), response.text
         stored = access.api.get(url)
         assert stored.status_code == 200, stored.text
         folder = next(
