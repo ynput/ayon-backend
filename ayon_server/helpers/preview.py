@@ -32,6 +32,19 @@ from ayon_server.utils.request_coalescer import RequestCoalescer
 PREVIEW_SEMAPHORE = asyncio.Semaphore(3)
 
 
+def get_last_frame_time(media_info: dict[str, Any]) -> float | None:
+    """Return the time (in seconds) of the last frame, None if unknown.
+
+    ffmpeg finds no frame at the full duration, so step back one frame
+    (0.1s if the frame rate is unknown, enough for 10 fps and more).
+    """
+    duration = media_info.get("duration") or 0.0
+    if duration <= 0:
+        return None
+    frame_rate = media_info.get("frameRate") or 0.0
+    return max(duration - (1 / frame_rate if frame_rate else 0.1), 0.0)
+
+
 def get_thumbnail_timestamp(
     media_info: dict[str, Any],
     duration_split: float,
@@ -43,10 +56,9 @@ def get_thumbnail_timestamp(
     None (the first frame) is returned for images and very short videos.
     """
     duration = media_info.get("duration") or 0.0
-    if duration_split <= 0 or duration <= 0.1:
+    last_frame = get_last_frame_time(media_info)
+    if duration_split <= 0 or duration <= 0.1 or last_frame is None:
         return None
-    frame_rate = media_info.get("frameRate") or 0.0
-    last_frame = max(duration - (1 / frame_rate if frame_rate else 0.0), 0.0)
     return min(duration * duration_split, last_frame)
 
 
@@ -85,8 +97,7 @@ async def get_file_still(project_name: str, file_id: str, timestamp: float) -> b
         " WHERE id = $1",
         file_id,
     )
-    # A split of 1.0 is the last frame (None for images and very short videos)
-    last_frame = get_thumbnail_timestamp((row and row["media_info"]) or {}, 1.0)
+    last_frame = get_last_frame_time((row and row["media_info"]) or {})
     if last_frame is not None:
         timestamp = min(timestamp, last_frame)
 

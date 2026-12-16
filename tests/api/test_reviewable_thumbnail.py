@@ -109,7 +109,7 @@ def test_thumbnail_from_player_frame(temp_project: TempProject, tmp_path: Path):
 
     bad_id = "/./././././././././././etc/hosts"
     response = project.api.post(url, json={"fileId": bad_id, "timestamp": 1.0})
-    assert response.status_code == 422
+    assert response.status_code == 400  # Ayon returns 400 for validation errors
 
     folder_url = f"/api/projects/{project.name}/folders/{folder_id}/thumbnail/fromFile"
     response = project.api.post(folder_url, json={"fileId": file_id, "timestamp": 3.9})

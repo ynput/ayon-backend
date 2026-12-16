@@ -7,6 +7,7 @@ from ayon_server.exceptions import NotFoundException
 from ayon_server.helpers.preview import (
     create_video_thumbnail,
     get_file_still,
+    get_last_frame_time,
     get_thumbnail_timestamp,
 )
 
@@ -36,7 +37,22 @@ class TestGetThumbnailTimestamp:
         assert get_thumbnail_timestamp(VIDEO, 0.0) is None
 
     def test_unknown_frame_rate(self):
-        assert get_thumbnail_timestamp({"duration": 10.0}, 1.0) == 10.0
+        assert get_thumbnail_timestamp({"duration": 10.0}, 1.0) == pytest.approx(9.9)
+
+
+@pytest.mark.parametrize(
+    "media_info, expected",
+    [
+        (VIDEO, 10.0 - 1 / 25),
+        ({"duration": 10.0}, 9.9),  # unknown frame rate
+        ({"duration": 0.08, "frameRate": 25.0}, 0.04),  # two frames
+        ({"duration": 0.05}, 0.0),  # very short, unknown frame rate
+        ({"duration": 0.0}, None),  # image
+        ({}, None),  # no media info
+    ],
+)
+def test_last_frame_time(media_info, expected):
+    assert get_last_frame_time(media_info) == pytest.approx(expected)
 
 
 class TestCreateVideoThumbnail:
