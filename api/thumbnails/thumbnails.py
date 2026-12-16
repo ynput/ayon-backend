@@ -17,10 +17,7 @@ from ayon_server.api.dependencies import (
     VersionID,
     WorkfileID,
 )
-from ayon_server.entities.core.projectlevel import ProjectLevelEntity
 from ayon_server.entities.folder import FolderEntity
-from ayon_server.entities.product import ProductEntity
-from ayon_server.entities.representation import RepresentationEntity
 from ayon_server.entities.task import TaskEntity
 from ayon_server.entities.user import UserEntity
 from ayon_server.entities.version import VersionEntity
@@ -32,6 +29,7 @@ from ayon_server.exceptions import (
 )
 from ayon_server.files import Storages
 from ayon_server.helpers.filmstrip import FilmstripModel, get_entity_filmstrip
+from ayon_server.helpers.get_entity_class import get_entity_class
 from ayon_server.helpers.preview import create_video_thumbnail
 from ayon_server.helpers.project_list import get_project_info
 from ayon_server.helpers.thumbnails import (
@@ -44,7 +42,7 @@ from ayon_server.helpers.thumbnails import (
 from ayon_server.helpers.thumbnails.invalidate_thumbnail import AffectedEntity
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
-from ayon_server.types import Field, OPModel, ProjectLevelEntityType
+from ayon_server.types import Field, OPModel
 from ayon_server.utils import EntityID
 
 #
@@ -52,15 +50,6 @@ from ayon_server.utils import EntityID
 #
 
 router = APIRouter(tags=["Thumbnails"])
-
-PROJECT_LEVEL_ENTITY_CLASSES: dict[ProjectLevelEntityType, type[ProjectLevelEntity]] = {
-    "folder": FolderEntity,
-    "product": ProductEntity,
-    "version": VersionEntity,
-    "representation": RepresentationEntity,
-    "task": TaskEntity,
-    "workfile": WorkfileEntity,
-}
 
 
 async def body_from_request(request: Request) -> bytes:
@@ -388,7 +377,7 @@ async def create_version_thumbnail(
 
 
 class EntityThumbnailFromFileRequestModel(OPModel):
-    file_id: str = Field(..., title="Video file ID", min_length=32, max_length=36)
+    file_id: str = Field(..., title="Video file ID", **EntityID.META)
     timestamp: float = Field(0.0, title="Time of the frame in seconds", ge=0)
 
 
@@ -401,11 +390,23 @@ async def create_entity_thumbnail_from_file(
     entity_id: PathEntityID,
 ) -> CreateThumbnailResponseModel:
     """Set an entity thumbnail from a frame of a video file."""
-    entity_class = PROJECT_LEVEL_ENTITY_CLASSES[entity_type]
+
+    if entity_type not in ("folder", "task", "version", "workfile"):
+        raise BadRequestException(
+            f"Entity type {entity_type} does not support thumbnail from file"
+        )
+
+    entity_class = get_entity_class(entity_type)
     entity = await entity_class.load(project_name, entity_id)
+
+    assert isinstance(
+        entity,
+        FolderEntity | TaskEntity | VersionEntity | WorkfileEntity,
+    )
+
     await entity.ensure_update_access(user, thumbnail_only=entity_type == "folder")
 
-    file_id = payload.file_id.replace("-", "")
+    file_id = payload.file_id
     storage = await Storages.project(project_name)
     if storage.storage_type == "local":
         path = await storage.get_path(file_id)
