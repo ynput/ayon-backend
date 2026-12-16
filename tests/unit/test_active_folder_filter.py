@@ -77,7 +77,9 @@ def folders():
 
 @pytest.fixture
 def user():
-    return SimpleNamespace(is_guest=False, is_manager=True)
+    return SimpleNamespace(
+        is_guest=False, is_manager=True, is_project_manager=lambda project: False
+    )
 
 
 @pytest.fixture
@@ -215,10 +217,11 @@ def test_scoped_manager_folder_listing(
     from ayon_server.entities import UserEntity
 
     restricted = {
+        "attrib_read": {"enabled": True, "attributes": ["fps"]},
         "read": {
             "enabled": True,
             "access_list": [{"access_type": "hierarchy", "path": "/shots"}],
-        }
+        },
     }
     monkeypatch.setattr(
         AccessGroups,
@@ -252,8 +255,16 @@ def test_scoped_manager_folder_listing(
 
     with TestClient(app) as client:
         response = client.get(
-            f"/projects/{project_name}/folders", params={"visibility": "visible"}
+            f"/projects/{project_name}/folders",
+            params={"visibility": "visible", "attrib": "true"},
         )
 
     assert response.status_code == 200
     assert [folder["path"] for folder in response.json()["folders"]] == expected
+    for folder in response.json()["folders"]:
+        expected_attrib = (
+            {"fps": 24, "description": "Example"}
+            if project_name == "testproject"
+            else {"fps": 24}
+        )
+        assert folder["attrib"] == expected_attrib
