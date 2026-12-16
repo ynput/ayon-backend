@@ -1,5 +1,3 @@
-import os
-
 from fastapi import APIRouter, Query, Request, Response
 
 from ayon_server.api.dependencies import (
@@ -30,7 +28,7 @@ from ayon_server.exceptions import (
 from ayon_server.files import Storages
 from ayon_server.helpers.filmstrip import FilmstripModel, get_entity_filmstrip
 from ayon_server.helpers.get_entity_class import get_entity_class
-from ayon_server.helpers.preview import create_video_thumbnail
+from ayon_server.helpers.preview import get_file_still
 from ayon_server.helpers.project_list import get_project_info
 from ayon_server.helpers.thumbnails import (
     PlaceholderOption,
@@ -406,24 +404,7 @@ async def create_entity_thumbnail_from_file(
 
     await entity.ensure_update_access(user, thumbnail_only=entity_type == "folder")
 
-    file_id = payload.file_id
-    storage = await Storages.project(project_name)
-    if storage.storage_type == "local":
-        path = await storage.get_path(file_id)
-        if not os.path.isfile(path):
-            raise NotFoundException("File not found")
-    elif storage.storage_type == "s3":
-        path = await storage.get_signed_url(file_id)
-    else:
-        raise BadRequestException("File storage is not supported")
-
-    try:
-        frame = await create_video_thumbnail(
-            path, timestamp=payload.timestamp, thumbnail=False
-        )
-    except Exception as e:
-        logger.error(f"Failed to extract frame from {project_name}/{file_id}: {e}")
-        raise NotFoundException("No frame available at the given time")
+    frame = await get_file_still(project_name, payload.file_id, payload.timestamp)
 
     thumbnail_id = EntityID.create()
     affected_entities = await store_thumbnail(

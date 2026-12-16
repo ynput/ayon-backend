@@ -72,6 +72,41 @@ async def create_video_thumbnail(
     return await _extract_video_thumbnail(video_path, thumbnail=thumbnail)
 
 
+async def get_file_still(project_name: str, file_id: str, timestamp: float) -> bytes:
+    """Return a full-size frame of a project file at `timestamp` seconds.
+
+    The time is limited to the last frame: a player paused at the end
+    reports the full duration, where ffmpeg finds no frame.
+
+    Raises NotFoundException if the file or the frame is not available.
+    """
+    row = await Postgres.fetchrow(
+        f"SELECT data->'mediaInfo' AS media_info FROM project_{project_name}.files"
+        " WHERE id = $1",
+        file_id,
+    )
+    # A split of 1.0 is the last frame (None for images and very short videos)
+    last_frame = get_thumbnail_timestamp((row and row["media_info"]) or {}, 1.0)
+    if last_frame is not None:
+        timestamp = min(timestamp, last_frame)
+
+    storage = await Storages.project(project_name)
+    if storage.storage_type == "local":
+        path = await storage.get_path(file_id)
+        if not os.path.isfile(path):
+            raise NotFoundException("File not found")
+    elif storage.storage_type == "s3":
+        path = await storage.get_signed_url(file_id)
+    else:
+        raise AyonException("Unsupported storage type. This should not happen")
+
+    try:
+        return await create_video_thumbnail(path, timestamp=timestamp, thumbnail=False)
+    except Exception as e:
+        logger.error(f"Failed to extract a frame from {project_name}/{file_id}: {e}")
+        raise NotFoundException("No frame available at the given time")
+
+
 async def _extract_video_thumbnail(
     video_path: str,
     *,

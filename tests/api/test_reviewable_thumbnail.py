@@ -98,8 +98,18 @@ def test_thumbnail_from_player_frame(temp_project: TempProject, tmp_path: Path):
     assert response.status_code == 200, response.text
     assert thumbnail_brightness(project, version_id) > 220
 
+    # A player paused at the end reports the full duration: the last frame is used
+    project.api.post(url, json={"fileId": file_id, "timestamp": 0.0})
+    response = project.api.post(url, json={"fileId": file_id, "timestamp": 4.0})
+    assert response.status_code == 200, response.text
+    assert thumbnail_brightness(project, version_id) > 220
+
     response = project.api.post(url, json={"fileId": "0" * 32, "timestamp": 1.0})
     assert response.status_code == 404
+
+    bad_id = "/./././././././././././etc/hosts"
+    response = project.api.post(url, json={"fileId": bad_id, "timestamp": 1.0})
+    assert response.status_code == 422
 
     folder_url = f"/api/projects/{project.name}/folders/{folder_id}/thumbnail/fromFile"
     response = project.api.post(folder_url, json={"fileId": file_id, "timestamp": 3.9})

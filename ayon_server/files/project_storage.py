@@ -124,7 +124,8 @@ class ProjectStorage:
         Blobs are additionally grouped by `sub_key` (the blob kind).
         """
         _file_id = file_id.replace("-", "")
-        if len(_file_id) != 32:
+        # Hex only: the ID becomes a path, so "/" or "." must never get through
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", _file_id):
             raise ValueError(f"Invalid file ID: {file_id}")
 
         file_group_dir = await self.get_filegroup_dir(file_group)
