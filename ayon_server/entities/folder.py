@@ -281,12 +281,12 @@ class FolderEntity(ProjectLevelEntity[FolderModel]):
         """Check if the user has access to create a new entity.
 
         Raises FobiddenException if the user does not have access.
-        Managers and users without restricted folder creation can create
-        folders anywhere. Otherwise, the path of the new folder
+        Global and scoped project managers, and users without restricted folder
+        creation, can create folders anywhere. Otherwise, the path of the new folder
         (parent path + name) must be whitelisted in the create access list.
         """
 
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(self.project_name):
             return
 
         if not user.permissions(self.project_name).create.enabled:

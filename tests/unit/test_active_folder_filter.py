@@ -196,3 +196,64 @@ def test_guest_still_receives_no_folders(client, user, list_folders):
     assert response.status_code == 200
     assert response.json()["folders"] == []
     list_folders.folder_list_loader.get_folder_list.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "project_name,is_guest,expected",
+    [
+        ("testproject", False, ["shots", "shots/active", "restricted"]),
+        ("otherproject", False, ["shots", "shots/active"]),
+        ("testproject", True, []),
+    ],
+)
+def test_scoped_manager_folder_listing(
+    list_folders, folders, monkeypatch, project_name, is_guest, expected
+):
+    from ayon_server.access.access_groups import AccessGroups
+    from ayon_server.access.permissions import Permissions
+    from ayon_server.api.dependencies import dep_current_user, dep_project_name
+    from ayon_server.entities import UserEntity
+
+    restricted = {
+        "read": {
+            "enabled": True,
+            "access_list": [{"access_type": "hierarchy", "path": "/shots"}],
+        }
+    }
+    monkeypatch.setattr(
+        AccessGroups,
+        "access_groups",
+        {
+            ("lead", "_"): Permissions.from_record(restricted),
+            ("lead", "testproject"): Permissions.from_record(
+                {**restricted, "project": {"manage": True}}
+            ),
+        },
+    )
+    user = UserEntity(
+        {
+            "name": "lead",
+            "data": {
+                "isGuest": is_guest,
+                "accessGroups": {"testproject": ["lead"], "otherproject": ["lead"]},
+            },
+        },
+        exists=True,
+    )
+    monkeypatch.setattr(
+        list_folders.folder_list_loader,
+        "get_folder_list",
+        AsyncMock(return_value=folders),
+    )
+    app = FastAPI()
+    app.dependency_overrides[dep_current_user] = lambda: user
+    app.dependency_overrides[dep_project_name] = lambda: project_name
+    app.include_router(list_folders.router)
+
+    with TestClient(app) as client:
+        response = client.get(
+            f"/projects/{project_name}/folders", params={"visibility": "visible"}
+        )
+
+    assert response.status_code == 200
+    assert [folder["path"] for folder in response.json()["folders"]] == expected
