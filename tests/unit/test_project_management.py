@@ -45,8 +45,12 @@ def test_project_management_combines_groups(
 
 
 @pytest.mark.parametrize("global_grant, project_grant", [(True, False), (False, True)])
+@pytest.mark.parametrize("project_name", ["project_a", "Quantum_Demo"])
 def test_project_management_override_replaces_global_group(
-    monkeypatch: pytest.MonkeyPatch, global_grant: bool, project_grant: bool
+    monkeypatch: pytest.MonkeyPatch,
+    global_grant: bool,
+    project_grant: bool,
+    project_name: str,
 ) -> None:
     monkeypatch.setattr(
         AccessGroups,
@@ -55,14 +59,27 @@ def test_project_management_override_replaces_global_group(
             ("artist", "_"): Permissions(
                 project=ProjectManagementPermissions(manage=global_grant)
             ),
-            ("artist", "project_a"): Permissions(
+            ("artist", project_name): Permissions(
                 project=ProjectManagementPermissions(manage=project_grant)
             ),
         },
     )
 
-    assert AccessGroups.combine(["artist"], "project_a").project.manage is project_grant
+    assert (
+        AccessGroups.combine(["artist"], project_name).project.manage is project_grant
+    )
     assert AccessGroups.combine(["artist"], "project_b").project.manage is global_grant
+    user = UserEntity(
+        {
+            "name": "artist",
+            "data": {
+                "accessGroups": {project_name: ["artist"], "project_b": ["artist"]}
+            },
+        },
+        exists=True,
+    )
+    assert user.is_project_manager(project_name) is project_grant
+    assert user.is_project_manager("project_b") is global_grant
 
 
 @pytest.mark.anyio
@@ -87,13 +104,16 @@ def test_global_manager_manages_any_project(role: str) -> None:
     assert user.is_project_manager("project_b") is True
 
 
-def test_project_manager_is_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("project_name", ["project_a", "Quantum_Demo"])
+def test_project_manager_is_scoped(
+    monkeypatch: pytest.MonkeyPatch, project_name: str
+) -> None:
     monkeypatch.setattr(
         AccessGroups,
         "access_groups",
         {
             ("artist", "_"): Permissions(),
-            ("artist", "project_a"): Permissions(
+            ("artist", project_name): Permissions(
                 project=ProjectManagementPermissions(manage=True)
             ),
         },
@@ -102,14 +122,16 @@ def test_project_manager_is_scoped(monkeypatch: pytest.MonkeyPatch) -> None:
         {
             "name": "artist",
             "data": {
-                "accessGroups": {"Project_A": ["artist"], "project_b": ["artist"]}
+                "accessGroups": {
+                    project_name.upper(): ["artist"],
+                    "project_b": ["artist"],
+                }
             },
         },
         exists=True,
     )
 
-    assert user.is_project_manager("project_a") is True
-    assert user.is_project_manager("PROJECT_A") is True
+    assert user.is_project_manager(project_name) is True
     assert user.is_project_manager("project_b") is False
     assert user.is_manager is False
 

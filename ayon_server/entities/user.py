@@ -400,7 +400,7 @@ class UserEntity(TopLevelEntity[UserModel]):
             return False
         if self.is_manager:
             return True
-        return self.permissions(project_name.lower()).project.manage
+        return self.permissions(project_name).project.manage
 
     def check_permissions(
         self, key: str, project_name: str | None = None, **kwargs: Any
