@@ -540,3 +540,85 @@ def test_scoped_arbitrary_thumbnails(
             url, content=image, headers={"Content-Type": "image/png"}
         )
         assert response.status_code == (200 if allowed else 403), response.text
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_scoped_link_creation(
+    project_manager_access: ProjectManagerAccess, bulk: bool
+) -> None:
+    access = project_manager_access
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        response = access.api.put(
+            f"/api/accessGroups/{access.group}/{project.name}",
+            json={
+                "project": {"manage": allowed},
+                "links": {"enabled": True, "link_types": []},
+            },
+        )
+        assert response.status_code == 204, response.text
+        deadline = time.monotonic() + 10
+        while True:
+            permissions = access.permissions(project)
+            if (
+                permissions["links"]["enabled"]
+                and not permissions["links"]["link_types"]
+            ):
+                break
+            assert time.monotonic() < deadline, permissions
+            time.sleep(0.1)
+        input_id = project.create(
+            "folder", name="input", folder_type=project.folder_types[0]
+        )
+        output_id = project.create(
+            "folder", name="output", folder_type=project.folder_types[0]
+        )
+        link_type = "apitest|folder|folder"
+        response = access.api.put(
+            f"/api/projects/{project.name}/links/types/{link_type}", json={"data": {}}
+        )
+        assert response.status_code == 204, response.text
+        payload = {"input": input_id, "output": output_id, "linkType": link_type}
+        url = f"/api/projects/{project.name}/links"
+        response = access.user.post(
+            f"{url}/bulk" if bulk else url,
+            json={"links": [payload]} if bulk else payload,
+        )
+        assert response.status_code == (200 if allowed else 403), response.text
+        if allowed:
+            link_id = (
+                response.json()["created"][0]["id"] if bulk else response.json()["id"]
+            )
+            response = access.user.delete(f"{url}/{link_id}")
+            assert response.status_code == 204, response.text
+
+
+@pytest.mark.parametrize("action", ["update", "delete"])
+def test_scoped_list_folder_ownership(
+    project_manager_access: ProjectManagerAccess, action: str
+) -> None:
+    access = project_manager_access
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        url = f"/api/projects/{project.name}/entityListFolders"
+        response = access.api.post(url, json={"label": "Other user's folder"})
+        assert response.status_code == 200, response.text
+        folder_id = response.json()["id"]
+        if action == "update":
+            response = access.user.patch(
+                f"{url}/{folder_id}", json={"label": "Updated"}
+            )
+        else:
+            response = access.user.delete(f"{url}/{folder_id}")
+        assert response.status_code == (200 if allowed else 403), response.text
+        stored = access.api.get(url)
+        assert stored.status_code == 200, stored.text
+        folder = next(
+            (item for item in stored.json()["folders"] if item["id"] == folder_id),
+            None,
+        )
+        if allowed and action == "delete":
+            assert folder is None
+        else:
+            assert folder is not None
+            assert folder["label"] == ("Updated" if allowed else "Other user's folder")
