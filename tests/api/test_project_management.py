@@ -656,3 +656,79 @@ def test_scoped_activity_creation(
             json={"activityType": "comment", "body": "Scoped manager comment"},
         )
         assert response.status_code == (201 if allowed else 403), response.text
+
+
+@pytest.mark.parametrize("entity_type", ["task", "product", "version"])
+def test_scoped_graphql_and_rest_visibility(
+    project_manager_access: ProjectManagerAccess, entity_type: str
+) -> None:
+    access = project_manager_access
+    ids = {}
+    for alias, project in (
+        ("managed", access.project_a),
+        ("restricted", access.project_b),
+    ):
+        manage = alias == "managed"
+        response = access.api.put(
+            f"/api/accessGroups/{access.group}/{project.name}",
+            json={
+                "project": {"manage": manage},
+                "read": {
+                    "enabled": True,
+                    "access_list": [{"access_type": "hierarchy", "path": "/allowed"}],
+                },
+                "advanced": {"show_sibling_tasks": False},
+            },
+        )
+        assert response.status_code == 204, response.text
+        deadline = time.monotonic() + 10
+        while True:
+            permissions = access.permissions(project)
+            if (
+                permissions["read"]["access_list"]
+                and not permissions["advanced"]["show_sibling_tasks"]
+            ):
+                break
+            assert time.monotonic() < deadline, permissions
+            time.sleep(0.1)
+        folder_id = project.create(
+            "folder", name="restricted", folder_type=project.folder_types[0]
+        )
+        task_id = project.create(
+            "task",
+            name="animation",
+            folder_id=folder_id,
+            task_type=project.task_types[0],
+        )
+        product_id = project.create(
+            "product", name="renderMain", product_type="render", folder_id=folder_id
+        )
+        version_id = project.create("version", version=1, product_id=product_id)
+        ids[alias] = {"task": task_id, "product": product_id, "version": version_id}[
+            entity_type
+        ]
+        response = access.user.get(
+            f"/api/projects/{project.name}/{entity_type}s/{ids[alias]}"
+        )
+        assert response.status_code == (200 if manage else 403), response.text
+
+    query = (
+        "{"
+        + " ".join(
+            f'{alias}: project(name: "{project.name}") {{ '
+            f'{entity_type}s(ids: ["{ids[alias]}"]) {{ edges {{ node {{ id }} }} }} }}'
+            for alias, project in (
+                ("managed", access.project_a),
+                ("restricted", access.project_b),
+            )
+        )
+        + "}"
+    )
+    response = access.user.post("/graphql", json={"query": query})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert not result.get("errors"), result
+    assert result["data"]["managed"][f"{entity_type}s"]["edges"] == [
+        {"node": {"id": ids["managed"]}}
+    ]
+    assert result["data"]["restricted"][f"{entity_type}s"]["edges"] == []

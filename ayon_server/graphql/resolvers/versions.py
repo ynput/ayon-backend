@@ -728,7 +728,7 @@ async def get_versions(
         # The join itself is the filter
         joins.for_filter("gav")
 
-    elif not user.is_manager:
+    elif not (user.is_manager or user.is_project_manager(project_name)):
         access_list = await create_folder_access_list(root, info)
         if access_list is not None:
             joins.for_filter("folder_ex")

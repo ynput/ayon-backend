@@ -303,7 +303,7 @@ async def get_tasks(
 
     user = info.context["user"]
     access_list = None
-    if not user.is_manager:
+    if not (user.is_manager or user.is_project_manager(project_name)):
         perms = user.permissions(project_name)
 
         if perms.advanced.show_sibling_tasks:
