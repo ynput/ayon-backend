@@ -9,8 +9,8 @@ class Reviewables(BaseSettingsModel):
         le=1.0,
         title="Thumbnail frame position",
         description=(
-            "Frame of a video uploaded in the web interface used as its "
-            "thumbnail, as a fraction of the video duration "
+            "Frame of an uploaded reviewable video used as its thumbnail, "
+            "as a fraction of the video duration "
             "(0 is the first frame, 0.5 the middle frame)."
         ),
     )

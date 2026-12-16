@@ -100,11 +100,17 @@ async def get_file_still(project_name: str, file_id: str, timestamp: float) -> b
     else:
         raise AyonException("Unsupported storage type. This should not happen")
 
+    # No first-frame fallback: the caller asked for this exact frame
     try:
-        return await create_video_thumbnail(path, timestamp=timestamp, thumbnail=False)
+        frame = await _extract_video_thumbnail(
+            path, timestamp=timestamp, thumbnail=False
+        )
     except Exception as e:
         logger.error(f"Failed to extract a frame from {project_name}/{file_id}: {e}")
         raise NotFoundException("No frame available at the given time")
+    if not frame:
+        raise NotFoundException("No frame available at the given time")
+    return frame
 
 
 async def _extract_video_thumbnail(

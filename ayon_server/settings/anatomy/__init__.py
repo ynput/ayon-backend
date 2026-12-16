@@ -116,7 +116,7 @@ class Anatomy(BaseSettingsModel):
     reviewables: Reviewables = SettingsField(
         default_factory=Reviewables,
         title="Reviewables",
-        description="Settings of reviewables uploaded in the web interface",
+        description="Settings of uploaded reviewables",
     )
 
     @field_validator("attributes")

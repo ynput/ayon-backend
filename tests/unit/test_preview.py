@@ -3,7 +3,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from ayon_server.helpers.preview import create_video_thumbnail, get_thumbnail_timestamp
+from ayon_server.exceptions import NotFoundException
+from ayon_server.helpers.preview import (
+    create_video_thumbnail,
+    get_file_still,
+    get_thumbnail_timestamp,
+)
 
 VIDEO = {"duration": 10.0, "frameRate": 25.0}
 
@@ -58,3 +63,32 @@ class TestCreateVideoThumbnail:
         result, timestamps = self.run(5.0, [failure, b"first"])
         assert result == b"first"
         assert timestamps == [5.0, None]
+
+
+class TestGetFileStill:
+    def run(self, side_effect):
+        extract = AsyncMock(side_effect=side_effect)
+        storage = AsyncMock(storage_type="s3")
+        with (
+            patch("ayon_server.helpers.preview._extract_video_thumbnail", extract),
+            patch(
+                "ayon_server.helpers.preview.Postgres.fetchrow",
+                AsyncMock(return_value=None),
+            ),
+            patch(
+                "ayon_server.helpers.preview.Storages.project",
+                AsyncMock(return_value=storage),
+            ),
+        ):
+            result = asyncio.run(get_file_still("p", "0" * 32, 5.0))
+        return result, extract
+
+    def test_returns_frame(self):
+        result, extract = self.run([b"frame"])
+        assert result == b"frame"
+        assert extract.call_args.kwargs["timestamp"] == 5.0
+
+    @pytest.mark.parametrize("failure", [b"", RuntimeError("ffmpeg failed")])
+    def test_no_first_frame_fallback(self, failure):
+        with pytest.raises(NotFoundException):
+            self.run([failure, b"first"])
