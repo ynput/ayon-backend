@@ -130,9 +130,9 @@ class AddonLibrary:
         An addon left without versions is forgotten. Broken records of
         deleted versions are dropped too. What the versions run (routes,
         event handlers, background work) is stopped by the caller
-        (lifespan.unload_removed_addon_versions). The directories stay in
-        known_dirs, so installing the same version again needs a restart
-        (see installer.activate_addon).
+        (lifespan.unload_removed_addon_versions), which also forgets the
+        directory of a version it stopped completely (known_dirs), so it
+        can be installed again without a restart.
         """
         instance = cls.getinstance()
         removed: list[BaseServerAddon] = []

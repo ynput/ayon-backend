@@ -197,17 +197,19 @@ class BaseServerAddon:
     async def teardown(self) -> None:
         """Stop what setup started, before the addon version is unloaded.
 
-        Called when the version is deleted while the server runs. Cancel
-        background tasks, close connections and stop workers here.
-        Routes, websockets and event handlers are removed by the server,
-        but connections and handlers already running are not stopped:
-        close the addon's open websockets here. A request in progress
-        may fail once its resources are closed.
+        Called when the version is deleted while the server runs, after its
+        routes and event handlers were removed. Cancel (and await) background
+        tasks, stop threads, close connections and open websockets here.
 
-        Implementing this method declares that the version can be
-        unloaded without a server restart. Versions that do not
-        implement it keep running until the server restarts, and
-        deleting them asks for a restart.
+        Implementing this method declares that the version can be unloaded
+        without a server restart. The server then checks that none of its
+        code still runs (tasks, threads, scheduled callbacks, requests in
+        progress, which get a few seconds to finish); what does keeps the
+        version loaded until a restart. Programs started with subprocess
+        cannot be checked: stop them here.
+
+        Versions that do not implement it keep running until the server
+        restarts, and deleting them asks for a restart.
         """
         return None
 
