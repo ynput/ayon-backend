@@ -428,3 +428,64 @@ def test_scoped_force_update(
         assert project.get("folder", folder_id)["name"] == (
             "renamed" if allowed else "published"
         )
+
+
+def test_scoped_project_metadata(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        url = f"/api/projects/{project.name}"
+        response = access.user.patch(url, json={"label": "Managed project"})
+        assert response.status_code == (204 if allowed else 403), response.text
+        stored = access.api.get(url)
+        assert stored.status_code == 200, stored.text
+        assert (stored.json()["label"] == "Managed project") is allowed
+
+    url = f"/api/projects/{access.project_a.name}"
+    before = access.api.get(url).json()
+    for payload in (
+        {"active": False},
+        {"config": {}},
+        {"data": {"teams": []}},
+        {"library": True},
+        {"code": "NEW"},
+        {"label": "Rejected", "active": True},
+    ):
+        response = access.user.patch(url, json=payload)
+        assert response.status_code == 403, response.text
+    after = access.api.get(url).json()
+    for key in ("label", "active", "config", "data", "library", "code"):
+        assert after[key] == before[key]
+
+
+def test_scoped_team_management(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    response = access.user.get("/api/users/me")
+    assert response.status_code == 200, response.text
+    name = response.json()["name"]
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        url = f"/api/projects/{project.name}/teams"
+        response = access.user.put(f"{url}/lighting", json={"members": []})
+        assert response.status_code == (204 if allowed else 403), response.text
+        if not allowed:
+            continue
+        response = access.user.put(
+            f"{url}/lighting/members/{name}", json={"name": name, "leader": True}
+        )
+        assert response.status_code == 204, response.text
+        response = access.user.get(url, params={"show_members": "true"})
+        assert response.status_code == 200, response.text
+        assert response.json()[0]["members"][0]["name"] == name
+        response = access.user.delete(f"{url}/lighting/members/{name}")
+        assert response.status_code == 204, response.text
+        response = access.user.patch(
+            url, json=[{"name": "lighting", "members": [{"name": name}]}]
+        )
+        assert response.status_code == 204, response.text
+        response = access.user.delete(f"{url}/lighting")
+        assert response.status_code == 204, response.text
