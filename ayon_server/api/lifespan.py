@@ -332,6 +332,9 @@ async def unload_removed_addon_versions(
             for addon in removed:
                 if not await teardown_addon_version(target_app, addon):
                     still_running.append(f"{addon.name} {addon.version}")
+                    AddonLibrary.getinstance().still_running.add(
+                        (addon.name, addon.version)
+                    )
         except Exception:
             log_traceback("Unable to unload deleted addons live")
             still_running.append("deleted addons")
@@ -349,14 +352,22 @@ async def confirm_hot_unload(event: "EventModel") -> None:
     """Finish the hot unload event once no ready replica has the addon.
 
     Each replica checks after its own unload, so the last one finishes it.
+    It fails when a replica could not stop the version: it runs there until
+    a restart, which the replica asked for.
     """
     name, version = event.summary.get("name"), event.summary.get("version")
     if not name:
         return
     await replica_heartbeat.beat()  # publish this replica's addons now
     replicas = [r async for r in ServerReplicas.iter()]
-    if ServerReplicas.unloaded_everywhere(replicas, name, version):
-        what = f"{name} {version}" if version else name
+    what = f"{name} {version}" if version else name
+    if hosts := ServerReplicas.still_running_on(replicas, name, version):
+        await EventStream.update(
+            event.id,
+            status="failed",
+            description=f"Addon {what} runs until restart on {', '.join(hosts)}",
+        )
+    elif ServerReplicas.unloaded_everywhere(replicas, name, version):
         await EventStream.update(
             event.id,
             status="finished",
@@ -456,6 +467,7 @@ async def _startup(app: "FastAPI") -> None:
         EventStream.subscribe("addon.hot_load", hot_load_addons, all_nodes=True)
         EventStream.subscribe("addon.hot_unload", hot_unload_addons, all_nodes=True)
         await load_new_addon_versions(app)
+        await unload_removed_addon_versions(app)
 
         logger.trace(f"{len(app.routes)} routes registered")
         logger.info("Server is now ready to connect")

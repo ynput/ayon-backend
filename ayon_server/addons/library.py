@@ -49,6 +49,8 @@ class AddonLibrary:
         self.restart_requested = False
         # Version directories this process tried to load (they are not retried)
         self.known_dirs: set[str] = set()
+        # Deleted versions that could not be stopped: they run until a restart
+        self.still_running: set[tuple[str, str]] = set()
         addons_dir = self.get_addons_dir()
         if addons_dir is None:
             logger.error(f"Addons directory does not exist: {addons_dir}")
@@ -141,7 +143,8 @@ class AddonLibrary:
                 logger.debug(f"Unloading deleted addon {addon_name} {version}")
                 definition.unload_version(version)
                 removed.append(addon)
-            if not definition.versions:
+            # all versions may have failed setup while the addon stays on disk
+            if not definition.versions and not os.path.isdir(definition.addon_dir):
                 instance.data.pop(addon_name, None)
 
         addons_dir = instance.get_addons_dir() or ""

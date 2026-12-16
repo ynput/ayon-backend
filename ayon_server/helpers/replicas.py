@@ -32,6 +32,12 @@ class ReplicaInfo(OPModel):
         description="Addon name to {version: error} of versions that failed to load",
         example={"core": {"1.2.0": "Restart requested during setup"}},
     )
+    still_running: dict[str, list[str]] = Field(
+        default_factory=dict,
+        title="Deleted addons still running",
+        description="Addon name to versions deleted but not stopped (no teardown)",
+        example={"core": ["1.0.0"]},
+    )
 
 
 class ServerReplicas:
@@ -73,6 +79,19 @@ class ServerReplicas:
         # Replicas still starting load the addon from disk, skip them
         ready = [r for r in replicas if r.ready]
         return bool(ready) and all(version in r.addons.get(name, []) for r in ready)
+
+    @staticmethod
+    def still_running_on(
+        replicas: list[ReplicaInfo], name: str, version: str | None = None
+    ) -> list[str]:
+        """Hostnames of ready replicas where the deleted version could not be stopped"""
+        return [
+            r.hostname
+            for r in replicas
+            if r.ready
+            and (still := r.still_running.get(name)) is not None
+            and (version is None or version in still)
+        ]
 
     @staticmethod
     def unloaded_everywhere(

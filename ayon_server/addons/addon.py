@@ -199,7 +199,10 @@ class BaseServerAddon:
 
         Called when the version is deleted while the server runs. Cancel
         background tasks, close connections and stop workers here.
-        Routes, websockets and event handlers are removed by the server.
+        Routes, websockets and event handlers are removed by the server,
+        but connections and handlers already running are not stopped:
+        close the addon's open websockets here. A request in progress
+        may fail once its resources are closed.
 
         Implementing this method declares that the version can be
         unloaded without a server restart. Versions that do not

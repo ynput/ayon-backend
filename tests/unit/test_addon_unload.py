@@ -8,6 +8,7 @@ import sys
 import weakref
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -379,3 +380,86 @@ async def test_delete_endpoint(
     assert not (addons_dir / "foo").exists()
     assert "foo" not in AddonLibrary.getinstance()
     assert TestClient(app).get("/api/addons/foo/1.1.0/hello").status_code == 404
+
+
+async def test_still_running_reported(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version without teardown fails the event instead of passing as unloaded"""
+    make_addon(addons_dir, "old", "1.0.0", teardown=False)
+    AddonLibrary.getinstance().__init__()  # type: ignore[misc]
+    monkeypatch.setattr(lifespan, "require_server_restart", _no_op_restart)
+    shutil.rmtree(addons_dir / "old")
+    await unload(app)
+
+    monkeypatch.setattr(replica_heartbeat, "is_ready", lambda: True)
+    info = replica_heartbeat.ReplicaHeartbeat().get_info()
+    assert info.still_running == {"old": ["1.0.0"]}
+    assert "old" not in info.addons
+
+    updates: list[dict[str, Any]] = []
+
+    async def iter_replicas():
+        yield info
+
+    async def update(event_id: str, **kwargs: Any) -> None:
+        updates.append(kwargs)
+
+    async def beat() -> None:
+        pass
+
+    monkeypatch.setattr(ServerReplicas, "iter", iter_replicas)
+    monkeypatch.setattr(lifespan.EventStream, "update", update)
+    monkeypatch.setattr(lifespan.replica_heartbeat, "beat", beat)
+    event: Any = SimpleNamespace(id="e", summary={"name": "old", "version": "1.0.0"})
+    await lifespan.confirm_hot_unload(event)
+    assert [u["status"] for u in updates] == ["failed"]
+    assert info.hostname in updates[0]["description"]
+
+
+async def _no_op_restart(_user, message: str) -> None:
+    pass
+
+
+async def test_broken_addon_kept_and_delete_broadcast(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All versions failed setup here: still listed, and deleting it reaches the
+    replicas where it loaded"""
+    from api.addons import delete_addon
+
+    for version in ("1.0.0", "1.1.0"):
+        AddonLibrary.unload_addon("foo", version, reason={"error": "setup failed"})
+    assert not AddonLibrary.getinstance()["foo"].versions
+
+    await unload(app)  # any scan, e.g. after another addon's delete
+    assert "foo" in AddonLibrary.getinstance()  # files remain: still listed
+
+    dispatched: list[dict[str, Any]] = []
+
+    async def dispatch(topic: str, **kwargs: Any) -> str:
+        dispatched.append(kwargs["summary"])
+        return "id"
+
+    monkeypatch.setattr(delete_addon.EventStream, "dispatch", dispatch)
+    admin: Any = SimpleNamespace(is_admin=True)
+    request: Any = SimpleNamespace(app=app)
+    await delete_addon.delete_addon(admin, request, "foo")
+    assert dispatched == [{"name": "foo", "version": None}]
+    assert "foo" not in AddonLibrary.getinstance()
+
+    # a missing addon changes nothing, so nothing is broadcast
+    with pytest.raises(delete_addon.NotFoundException):
+        await delete_addon.delete_addon(admin, request, "foo")
+    assert len(dispatched) == 1
+
+
+def test_still_running_on() -> None:
+    a = replica(addons={"core": ["1.0"]})
+    b = replica()
+    b.still_running = {"core": ["1.1"]}
+    starting = replica(ready=False)
+    starting.still_running = {"core": ["1.1"]}
+    assert ServerReplicas.still_running_on([a, b, starting], "core", "1.1") == ["h"]
+    assert ServerReplicas.still_running_on([a, b], "core") == ["h"]
+    assert ServerReplicas.still_running_on([a, b], "core", "1.0") == []
