@@ -137,11 +137,27 @@ def test_project_management_grant_and_revoke(
     project_manager_access: ProjectManagerAccess,
 ) -> None:
     access = project_manager_access
+    folder_ids = {
+        project.name: project.create(
+            "folder", name="restricted", folder_type=project.folder_types[0]
+        )
+        for project in (access.project_a, access.project_b)
+    }
     for manage in (False, True, False):
         access.set_manage(manage)
 
         assert access.permissions(access.project_a)["project"]["manage"] is manage
         assert access.permissions(access.project_b)["project"]["manage"] is False
+        for project in (access.project_a, access.project_b):
+            allowed = manage and project is access.project_a
+            response = access.user.get(
+                f"/api/projects/{project.name}/folders/{folder_ids[project.name]}"
+            )
+            assert response.status_code == (200 if allowed else 403), response.text
+            response = access.user.patch(
+                f"/api/projects/{project.name}", json={"label": "Managed"}
+            )
+            assert response.status_code == (204 if allowed else 403), response.text
 
 
 @pytest.fixture

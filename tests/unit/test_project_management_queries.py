@@ -5,11 +5,13 @@ import pytest
 
 from ayon_server.access.access_groups import AccessGroups
 from ayon_server.access.permissions import Permissions
+from ayon_server.access.utils import folder_access_list
 from ayon_server.activities.activity_categories import ActivityCategories
-from ayon_server.entities import UserEntity
+from ayon_server.entities import FolderEntity, UserEntity
 from ayon_server.entity_search.search import get_access_limits
 from ayon_server.exceptions import ForbiddenException
 from ayon_server.graphql.resolvers import products, tasks, versions
+from ayon_server.graphql.utils import process_attrib_data
 
 pytestmark = pytest.mark.anyio
 
@@ -116,3 +118,81 @@ async def test_graphql_query_acl_scope(
         assert "tasks.assignees::text[]" in query
     if project_name == "project_a":
         folder_acl.assert_not_awaited()
+
+
+async def test_multiple_groups_and_overrides_apply_after_grant_and_revoke(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restricted = {
+        "read": {"enabled": True, "access_list": []},
+        "attrib_read": {"enabled": True, "attributes": []},
+        "attrib_write": {"enabled": True, "attributes": [], "fields": []},
+    }
+
+    def permissions(manage: bool) -> Permissions:
+        return Permissions.from_record({**restricted, "project": {"manage": manage}})
+
+    groups = {
+        ("first", "_"): permissions(True),
+        ("second", "_"): permissions(False),
+        ("first", "project_b"): permissions(False),
+    }
+    monkeypatch.setattr(AccessGroups, "access_groups", groups)
+
+    # Mask an inherited grant, grant through another group, then revoke the last grant.
+    for first, second, allowed in (
+        (True, False, True),
+        (False, False, False),
+        (False, True, True),
+        (False, False, False),
+    ):
+        groups[("first", "project_a")] = permissions(first)
+        groups[("second", "project_a")] = permissions(second)
+        user = UserEntity(
+            {
+                "name": "lead",
+                "data": {
+                    "accessGroups": {
+                        "project_a": ["first", "second"],
+                        "project_b": ["first", "second"],
+                    }
+                },
+            },
+            exists=True,
+        )
+        for project_name in ("project_a", "project_b"):
+            has_management = allowed and project_name == "project_a"
+            assert user.is_project_manager(project_name) is has_management
+            folder = FolderEntity(
+                project_name, {"name": "shot", "attrib": {"description": "Private"}}
+            )
+            assert ("description" in folder.as_user(user).attrib) is has_management
+            assert process_attrib_data(
+                {"description": "Private"}, user=user, project_name=project_name
+            ) == ({"description": "Private"} if has_management else {})
+            if has_management:
+                user.check_permissions("project.anatomy", project_name, write=True)
+                assert await folder_access_list(user, project_name) is None
+                assert await get_access_limits(user, project_name) == {}
+                folder.patch(
+                    folder.model.patch_model(attrib={"description": "Updated"}),
+                    user=user,
+                )
+                assert folder.attrib.description == "Updated"
+            else:
+                with pytest.raises(ForbiddenException):
+                    user.check_permissions("project.anatomy", project_name, write=True)
+                with pytest.raises(ForbiddenException):
+                    await folder_access_list(user, project_name)
+                with pytest.raises(ForbiddenException):
+                    await get_access_limits(user, project_name)
+                with pytest.raises(ForbiddenException):
+                    folder.patch(
+                        folder.model.patch_model(attrib={"description": "Updated"}),
+                        user=user,
+                    )
+            with pytest.raises(ForbiddenException):
+                user.check_permissions("project.access", project_name, write=True)
+            with pytest.raises(ForbiddenException):
+                user.check_permissions("studio.create_projects", project_name)
+        assert not user.is_manager
