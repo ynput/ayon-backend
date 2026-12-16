@@ -1,3 +1,5 @@
+from urllib.parse import urlencode
+
 from fastapi import Query
 from fastapi.responses import RedirectResponse
 
@@ -5,6 +7,7 @@ from ayon_server.api.dependencies import CurrentUser, CurrentUserOptional
 from ayon_server.api.responses import EmptyResponse
 from ayon_server.config import ayonconfig
 from ayon_server.exceptions import (
+    BadRequestException,
     ForbiddenException,
 )
 from ayon_server.helpers.cloud import (
@@ -17,9 +20,13 @@ from .router import router
 
 
 class YnputConnectRequestModel(OPModel):
-    """Model for the request to set the Ynput Cloud key"""
+    """Model for the request to connect to Ynput Cloud
 
-    key: str = Field(..., description="Ynput cloud key")
+    Exactly one of `code` (newer Ynput Cloud) or `key` (older) is required.
+    """
+
+    code: str | None = Field(None, description="One-time code from Ynput Cloud")
+    key: str | None = Field(None, description="Ynput cloud key (legacy)")
 
 
 #
@@ -53,9 +60,16 @@ async def get_ynput_cloud_info(user: CurrentUserOptional) -> YnputCloudInfoModel
 async def connect_to_ynput_cloud(origin_url: str = Query(...)):
     """Redirect to Ynput cloud authorization page"""
     instance_id = await CloudUtils.get_instance_id()
-    base_url = f"{ayonconfig.ynput_cloud_api_url}/api/v1/connect"
-    params = f"instance_redirect={origin_url}&instance_id={instance_id}"
-    return RedirectResponse(f"{base_url}?{params}")
+    params = urlencode(
+        {
+            "instance_id": instance_id,
+            "redirect_uri": origin_url,
+            # Ask for a one-time code instead of the instance key.
+            # Older Ynput Cloud ignores it and sends the key.
+            "response_type": "code",
+        }
+    )
+    return RedirectResponse(f"{ayonconfig.ynput_cloud_api_url}/connect?{params}")
 
 
 @router.post("")
@@ -73,6 +87,14 @@ async def set_ynput_cloud_key(
     elif not user.is_admin:
         raise ForbiddenException("Only admins can set the Ynput Cloud key")
 
+    if bool(request.code) == bool(request.key):
+        raise BadRequestException("Send either code or key")
+
+    if request.code:
+        await CloudUtils.connect_with_code(request.code)
+        return await CloudUtils.get_cloud_info(force=True)
+
+    assert request.key
     instance_id = await CloudUtils.get_instance_id()
     cloud_info = await CloudUtils.request_cloud_info(instance_id, request.key)
     await CloudUtils.add_ynput_cloud_key(request.key)
