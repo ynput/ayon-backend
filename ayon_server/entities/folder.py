@@ -334,7 +334,7 @@ class FolderEntity(ProjectLevelEntity[FolderModel]):
         Raises FobiddenException if the user does not have access.
         """
 
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(self.project_name):
             return
 
         # if only thumbnail is updated, check publish access,

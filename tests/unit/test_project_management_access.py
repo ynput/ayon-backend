@@ -1,3 +1,4 @@
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,10 +13,23 @@ from ayon_server.access.utils import (
 )
 from ayon_server.entities import FolderEntity, TaskEntity, UserEntity
 from ayon_server.exceptions import ForbiddenException
+from ayon_server.helpers.get_entity_class import get_entity_class
 from ayon_server.lib.postgres import Postgres
-from ayon_server.types import AccessType
+from ayon_server.types import AccessType, ProjectLevelEntityType
 
 FOLDER_ID = "123456781234123412341234567890ab"
+ENTITY_PAYLOADS = {
+    "folder": {"name": "child", "parent_id": FOLDER_ID},
+    "task": {"name": "animation", "task_type": "Animation", "folder_id": FOLDER_ID},
+    "product": {
+        "name": "renderMain",
+        "product_type": "render",
+        "folder_id": FOLDER_ID,
+    },
+    "version": {"version": 1, "product_id": FOLDER_ID},
+    "representation": {"name": "exr", "version_id": FOLDER_ID},
+    "workfile": {"path": "work/scene.ma", "task_id": FOLDER_ID},
+}
 
 
 @pytest.fixture
@@ -229,3 +243,96 @@ async def test_regular_user_keeps_explicit_folder_and_assigned_task_access(
         await ensure_task_read_access(
             scoped_manager, "project_b", FOLDER_ID, ["another_user"]
         )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entity_type", ENTITY_PAYLOADS)
+@pytest.mark.parametrize("action", ["create", "update"])
+@pytest.mark.parametrize(
+    "scope", ["managed", "restricted", "unassigned", "guest", "global"]
+)
+async def test_entity_create_update_scope(
+    scoped_manager: UserEntity,
+    monkeypatch: pytest.MonkeyPatch,
+    entity_type: ProjectLevelEntityType,
+    action: str,
+    scope: str,
+) -> None:
+    project_name = {
+        "managed": "project_a",
+        "restricted": "project_b",
+        "unassigned": "unassigned",
+        "guest": "project_a",
+        "global": "unassigned",
+    }[scope]
+    scoped_manager.data["isGuest"] = scope == "guest"
+    scoped_manager.data["isManager"] = scope == "global"
+    fetchrow = AsyncMock(return_value={"path": "restricted"})
+    monkeypatch.setattr(Postgres, "fetchrow", fetchrow)
+    entity = get_entity_class(entity_type)(project_name, ENTITY_PAYLOADS[entity_type])
+    check = getattr(entity, f"ensure_{action}_access")
+
+    if scope in ("managed", "global"):
+        await check(scoped_manager)
+        fetchrow.assert_not_awaited()
+    else:
+        with pytest.raises(ForbiddenException):
+            await check(scoped_manager)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "entity_type,action,access_type",
+    [
+        ("folder", "create", "create"),
+        ("folder", "update", "update"),
+        ("task", "create", "create"),
+        ("task", "update", "update"),
+        ("product", "create", "publish"),
+        ("product", "update", "publish"),
+        ("version", "create", "publish"),
+        ("version", "update", "publish"),
+        ("representation", "create", "publish"),
+        ("representation", "update", "publish"),
+        ("workfile", "create", "publish"),
+        ("workfile", "update", "update"),
+    ],
+)
+async def test_entity_retains_ordinary_create_update_permissions(
+    scoped_manager: UserEntity,
+    monkeypatch: pytest.MonkeyPatch,
+    entity_type: ProjectLevelEntityType,
+    action: str,
+    access_type: AccessType,
+) -> None:
+    permissions = AccessGroups.access_groups[("lead", "_")].model_dump()
+    permissions[access_type] = {"enabled": False}
+    monkeypatch.setitem(
+        AccessGroups.access_groups,
+        ("lead", "project_b"),
+        Permissions.from_record(permissions),
+    )
+    entity = get_entity_class(entity_type)("project_b", ENTITY_PAYLOADS[entity_type])
+
+    await getattr(entity, f"ensure_{action}_access")(scoped_manager)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("manage", [False, True])
+async def test_folder_thumbnail_keeps_publish_permission_fallback(
+    scoped_manager: UserEntity, monkeypatch: pytest.MonkeyPatch, manage: bool
+) -> None:
+    permissions: dict[str, Any] = AccessGroups.access_groups[("lead", "_")].model_dump()
+    permissions["publish"] = {"enabled": False}
+    permissions["project"]["manage"] = manage
+    monkeypatch.setitem(
+        AccessGroups.access_groups,
+        ("lead", "project_b"),
+        Permissions.from_record(permissions),
+    )
+    folder = FolderEntity("project_b", {"name": "shot"})
+
+    await folder.ensure_update_access(scoped_manager, thumbnail_only=True)
+    if not manage:
+        with pytest.raises(ForbiddenException):
+            await folder.ensure_update_access(scoped_manager)

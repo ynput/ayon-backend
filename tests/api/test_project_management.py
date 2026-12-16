@@ -1,4 +1,4 @@
-"""Project-manager permission reporting and delegated grant administration."""
+"""Project-manager permissions, grant administration, and entity access."""
 
 import time
 import uuid
@@ -218,3 +218,125 @@ def test_delegated_membership_cannot_revoke_management(
         )
     assert response.status_code == 403, response.text
     assert access.permissions(access.project_a)["project"]["manage"] is True
+
+
+@pytest.fixture
+def entity_manager_access(
+    project_manager_access: ProjectManagerAccess,
+) -> ProjectManagerAccess:
+    access = project_manager_access
+    for project, manage in ((access.project_a, True), (access.project_b, False)):
+        response = access.api.put(
+            f"/api/accessGroups/{access.group}/{project.name}",
+            json={
+                "project": {"manage": manage},
+                **{
+                    key: {"enabled": True, "access_list": []}
+                    for key in ("read", "create", "update", "publish")
+                },
+            },
+        )
+        assert response.status_code == 204, response.text
+        deadline = time.monotonic() + 10
+        while True:
+            permissions = access.permissions(project)
+            if permissions["project"]["manage"] is manage and all(
+                permissions[key]["enabled"] and not permissions[key]["access_list"]
+                for key in ("read", "create", "update", "publish")
+            ):
+                break
+            assert time.monotonic() < deadline, permissions
+            time.sleep(0.1)
+    return access
+
+
+@pytest.mark.parametrize(
+    "entity_type",
+    ["folder", "task", "product", "version", "representation", "workfile"],
+)
+@pytest.mark.parametrize("bulk", [False, True])
+def test_scoped_entity_create_and_update(
+    entity_manager_access: ProjectManagerAccess, entity_type: str, bulk: bool
+) -> None:
+    access = entity_manager_access
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        folder_id = project.create(
+            "folder", name="parent", folder_type=project.folder_types[0]
+        )
+        task_id = project.create(
+            "task",
+            name="animation",
+            task_type=project.task_types[0],
+            folder_id=folder_id,
+        )
+        product_id = project.create(
+            "product", name="renderMain", product_type="render", folder_id=folder_id
+        )
+        version_id = project.create("version", version=1, product_id=product_id)
+        payload = {
+            "folder": {
+                "name": "child",
+                "folder_type": project.folder_types[0],
+                "parent_id": folder_id,
+            },
+            "task": {
+                "name": "lighting",
+                "task_type": project.task_types[0],
+                "folder_id": folder_id,
+            },
+            "product": {
+                "name": "renderOther",
+                "product_type": "render",
+                "folder_id": folder_id,
+            },
+            "version": {"version": 2, "product_id": product_id},
+            "representation": {"name": "exr", "version_id": version_id},
+            "workfile": {"path": "work/scene.ma", "task_id": task_id},
+        }[entity_type]
+        existing_payload = dict(payload)
+        if "name" in existing_payload:
+            existing_payload["name"] = f"existing_{existing_payload['name']}"
+        elif entity_type == "version":
+            existing_payload["version"] = 3
+        else:
+            existing_payload["path"] = "work/existing.ma"
+        entity_id = project.create(entity_type, **existing_payload)
+        base_url = f"/api/projects/{project.name}"
+        create_id = uuid.uuid4().hex
+
+        for action, target_id, data in (
+            ("create", create_id, {**payload, "id": create_id}),
+            ("update", entity_id, {"data": {"scopedManagementTest": True}}),
+        ):
+            if bulk:
+                response = access.user.post(
+                    f"{base_url}/operations",
+                    json={
+                        "operations": [
+                            {
+                                "type": action,
+                                "entityType": entity_type,
+                                "entityId": target_id,
+                                "data": data,
+                            }
+                        ]
+                    },
+                )
+                assert response.status_code == 200, response.text
+                result = response.json()["operations"][0]
+                assert result["success"] is allowed, result
+                status = result["status"]
+            else:
+                url = f"{base_url}/{entity_type}s"
+                if action == "create":
+                    response = access.user.post(url, json=data)
+                else:
+                    response = access.user.patch(f"{url}/{target_id}", json=data)
+                status = response.status_code
+            expected = (201 if action == "create" else 204) if allowed else 403
+            assert status == expected, response.text
+
+        assert project.exists(entity_type, create_id) is allowed
+        stored = project.get(entity_type, entity_id)
+        assert stored["data"].get("scopedManagementTest", False) is allowed

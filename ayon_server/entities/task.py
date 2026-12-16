@@ -97,7 +97,7 @@ class TaskEntity(ProjectLevelEntity[TaskModel]):
         )
 
     async def ensure_create_access(self, user, **kwargs) -> None:
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(self.project_name):
             return
 
         await ensure_entity_access(
