@@ -163,3 +163,125 @@ def test_guest_is_not_project_manager(
     )
 
     assert user.is_project_manager("project_a") is False
+
+
+@pytest.fixture
+def scoped_manager(monkeypatch: pytest.MonkeyPatch) -> UserEntity:
+    monkeypatch.setattr(
+        AccessGroups,
+        "access_groups",
+        {
+            ("lead", "_"): Permissions(
+                project=ProjectManagementPermissions(manage=True)
+            ),
+            ("lead", "project_b"): Permissions(),
+        },
+    )
+    return UserEntity(
+        {
+            "name": "lead",
+            "data": {
+                "defaultAccessGroups": ["lead"],
+                "accessGroups": {
+                    "project_a": ["lead"],
+                    "project_b": ["lead"],
+                    "_": ["lead"],
+                    "": ["lead"],
+                },
+            },
+        },
+        exists=True,
+    )
+
+
+@pytest.mark.parametrize("key", ["project.anatomy", "project.settings"])
+@pytest.mark.parametrize("write", [False, True])
+def test_project_manager_has_named_permissions_only_in_managed_project(
+    scoped_manager: UserEntity, key: str, write: bool
+) -> None:
+    scoped_manager.check_permissions(key, "project_a", write=write)
+
+    with pytest.raises(ForbiddenException):
+        scoped_manager.check_permissions(key, "project_b", write=write)
+
+    assert scoped_manager.permissions("project_a").project.anatomy == 0
+    assert scoped_manager.permissions("project_a").project.settings == 0
+    assert scoped_manager.is_manager is False
+
+
+@pytest.mark.parametrize("key", ["project.anatomy", "project.settings"])
+@pytest.mark.parametrize("project_name", [None, "", "_"])
+@pytest.mark.parametrize("write", [False, True])
+def test_project_management_does_not_imply_projectless_permissions(
+    scoped_manager: UserEntity, key: str, project_name: str | None, write: bool
+) -> None:
+    with pytest.raises(ForbiddenException):
+        scoped_manager.check_permissions(key, project_name, write=write)
+
+
+@pytest.mark.parametrize("key", ["project.anatomy", "project.settings"])
+def test_named_project_management_permissions_require_membership(
+    scoped_manager: UserEntity, key: str
+) -> None:
+    with pytest.raises(ForbiddenException, match="No access group assigned"):
+        scoped_manager.check_permissions(key, "unassigned", write=True)
+
+
+@pytest.mark.parametrize("key", ["project.anatomy", "project.settings"])
+@pytest.mark.parametrize("write", [False, True])
+def test_guest_does_not_inherit_named_project_management_permissions(
+    scoped_manager: UserEntity, key: str, write: bool
+) -> None:
+    scoped_manager.data["isGuest"] = True
+
+    with pytest.raises(ForbiddenException):
+        scoped_manager.check_permissions(key, "project_a", write=write)
+
+
+@pytest.mark.parametrize(
+    "key", ["project.access", "project.force_delete", "studio.settings"]
+)
+@pytest.mark.parametrize("project_name", [None, "project_a", "project_b"])
+@pytest.mark.parametrize("write", [False, True])
+def test_project_management_does_not_imply_independent_permissions(
+    scoped_manager: UserEntity, key: str, project_name: str | None, write: bool
+) -> None:
+    with pytest.raises(ForbiddenException):
+        scoped_manager.check_permissions(key, project_name, write=write)
+
+
+@pytest.mark.parametrize("permission", ["anatomy", "settings", "access"])
+@pytest.mark.parametrize("level", [0, 1, 2])
+@pytest.mark.parametrize("write", [False, True])
+def test_explicit_project_permissions_keep_existing_access_levels(
+    monkeypatch: pytest.MonkeyPatch, permission: str, level: int, write: bool
+) -> None:
+    monkeypatch.setattr(
+        AccessGroups,
+        "access_groups",
+        {("artist", "_"): Permissions.from_record({"project": {permission: level}})},
+    )
+    user = UserEntity(
+        {"name": "artist", "data": {"accessGroups": {"project_a": ["artist"]}}},
+        exists=True,
+    )
+    key = f"project.{permission}"
+
+    if level >= (2 if write else 1):
+        user.check_permissions(key, "project_a", write=write)
+    else:
+        with pytest.raises(ForbiddenException):
+            user.check_permissions(key, "project_a", write=write)
+
+
+@pytest.mark.parametrize("role", ["isManager", "isAdmin", "isService"])
+@pytest.mark.parametrize(
+    "key", ["project.anatomy", "project.settings", "project.access", "studio.settings"]
+)
+@pytest.mark.parametrize("project_name", [None, "_", "project_a"])
+def test_global_manager_named_permissions_are_unchanged(
+    role: str, key: str, project_name: str | None
+) -> None:
+    user = UserEntity({"name": "manager", "data": {role: True}}, exists=True)
+
+    user.check_permissions(key, project_name, write=True)
