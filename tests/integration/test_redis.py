@@ -3,6 +3,10 @@
 Skipped when Redis is not available. See the `redis` fixture in conftest.py.
 """
 
+import asyncio
+from urllib.parse import urlparse
+
+from ayon_server.config import ayonconfig
 from ayon_server.helpers.replicas import (
     REPLICA_INDEX,
     REPLICA_NS,
@@ -120,5 +124,54 @@ def test_replicas_skip_invalid_payload(run, redis) -> None:
         await Redis.sadd(REPLICA_NS, REPLICA_INDEX, "old")
 
         assert [r.id async for r in ServerReplicas.iter()] == ["a"]
+
+    run(scenario())
+
+
+def test_commands_survive_a_silent_old_master(run, redis, monkeypatch) -> None:
+    """After a failover the pooled connections lead to a master that doesn't answer.
+
+    A proxy in front of Redis stops answering on the connections it already
+    has (no FIN, like a host that is gone), while new connections still work.
+    """
+
+    async def scenario() -> None:
+        upstream = urlparse(ayonconfig.redis_url)
+        dead: set[asyncio.StreamWriter] = set()
+        alive: set[asyncio.StreamWriter] = set()
+
+        async def pump(reader, writer, client) -> None:
+            while data := await reader.read(65536):
+                if client not in dead:
+                    writer.write(data)
+
+        async def handle(reader, writer) -> None:
+            up_reader, up_writer = await asyncio.open_connection(
+                upstream.hostname, upstream.port or 6379
+            )
+            alive.add(writer)
+            await asyncio.gather(
+                pump(reader, up_writer, writer),
+                pump(up_reader, writer, writer),
+                return_exceptions=True,
+            )
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        original_pool = Redis.redis_pool
+        monkeypatch.setattr(
+            ayonconfig,
+            "redis_url",
+            f"redis://127.0.0.1:{port}{upstream.path}?socket_timeout=0.5",
+        )
+        try:
+            await Redis.connect()
+            await Redis.set("failover", "k", "1")
+            dead.update(alive)
+            assert await Redis.get("failover", "k") == b"1"
+        finally:
+            await Redis.redis_pool.connection_pool.disconnect()
+            Redis.redis_pool = original_pool
+            server.close()
 
     run(scenario())
