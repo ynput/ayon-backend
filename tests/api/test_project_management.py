@@ -1,0 +1,143 @@
+"""Project-manager permission reporting, without changing authorization behavior."""
+
+import time
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+import pytest
+
+from .conftest import TempProject, create_temp_project
+
+
+@dataclass
+class ProjectManagerAccess:
+    """A regular user managing project A, with restricted access to project B."""
+
+    api: httpx.Client
+    user: httpx.Client
+    project_a: TempProject
+    project_b: TempProject
+    group: str
+
+    def permissions(self, project: TempProject) -> dict[str, Any]:
+        response = self.user.get(f"/api/users/me/permissions/{project.name}")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def set_manage(self, manage: bool) -> None:
+        """Update project A's override and wait for access-group propagation."""
+        response = self.api.put(
+            f"/api/accessGroups/{self.group}/{self.project_a.name}",
+            json={
+                "project": {"manage": manage},
+                "read": {"enabled": True, "access_list": []},
+            },
+        )
+        assert response.status_code == 204, response.text
+
+        deadline = time.monotonic() + 10
+        while True:
+            permissions = self.permissions(self.project_a)
+            if permissions["project"]["manage"] is manage:
+                return
+            assert time.monotonic() < deadline, permissions
+            time.sleep(0.1)
+
+
+@pytest.fixture
+def project_manager_access(
+    api: httpx.Client, other_user: httpx.Client
+) -> Iterator[ProjectManagerAccess]:
+    """Create isolated project permissions without making the user a global manager."""
+    response = other_user.get("/api/users/me")
+    assert response.status_code == 200, response.text
+    user_name = response.json()["name"]
+    group = f"apitest_{uuid.uuid4().hex[:8]}"
+    group_url = f"/api/accessGroups/{group}/_"
+    with create_temp_project(api) as project_a, create_temp_project(api) as project_b:
+        try:
+            response = api.put(
+                group_url,
+                json={
+                    "project": {"manage": False},
+                    "read": {"enabled": True, "access_list": []},
+                },
+            )
+            assert response.status_code == 204, response.text
+            response = api.patch(
+                f"/api/users/{user_name}/accessGroups",
+                json={
+                    "accessGroups": [
+                        {"project": project.name, "accessGroups": [group]}
+                        for project in (project_a, project_b)
+                    ]
+                },
+            )
+            assert response.status_code == 204, response.text
+            access = ProjectManagerAccess(api, other_user, project_a, project_b, group)
+            access.set_manage(True)
+            yield access
+        finally:
+            response = api.patch(
+                f"/api/users/{user_name}/accessGroups",
+                json={
+                    "accessGroups": [
+                        {"project": project.name, "accessGroups": []}
+                        for project in (project_a, project_b)
+                    ]
+                },
+            )
+            assert response.status_code == 204, response.text
+            response = api.delete(group_url)
+            assert response.status_code == 204, response.text
+
+
+def test_project_manager_permissions(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+
+    assert access.permissions(access.project_a)["project"]["manage"] is True
+    project_b = access.permissions(access.project_b)
+    assert project_b["project"]["manage"] is False
+    assert project_b["read"]["enabled"] is True
+    assert project_b["read"]["access_list"] == []
+
+    response = access.user.get("/api/users/me/permissions")
+    assert response.status_code == 200, response.text
+    permissions = response.json()
+    assert permissions["user_level"] == "user"
+    assert permissions["projects"][access.project_a.name]["project"]["manage"] is True
+    assert permissions["projects"][access.project_b.name]["project"]["manage"] is False
+    assert permissions["studio"]["create_projects"] is False
+    assert permissions["studio"]["list_all_users"] is False
+
+
+def test_project_manager_keeps_global_user_identity(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    response = project_manager_access.user.post(
+        "/graphql", json={"query": "{ me { isManager isAdmin isService } }"}
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert not result.get("errors"), result
+    assert result["data"]["me"] == {
+        "isManager": False,
+        "isAdmin": False,
+        "isService": False,
+    }
+
+
+def test_project_management_grant_and_revoke(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    for manage in (False, True, False):
+        access.set_manage(manage)
+
+        assert access.permissions(access.project_a)["project"]["manage"] is manage
+        assert access.permissions(access.project_b)["project"]["manage"] is False
