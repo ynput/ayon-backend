@@ -10,6 +10,7 @@ from ayon_server.settings.anatomy import (
     FolderType,
     LinkType,
     ProductBaseTypes,
+    Reviewables,
     Root,
     Status,
     Tag,
@@ -62,6 +63,7 @@ def extract_project_anatomy(project: ProjectEntity) -> Anatomy:
                 **project.config.get("productBaseTypes", {})
             ),
             "entity_naming": EntityNaming(**project.config.get("entityNaming", {})),
+            "reviewables": Reviewables(**project.config.get("reviewables", {})),
             "tags": [Tag(**k) for k in project.tags],
             "link_types": [
                 LinkType(**k) for k in process_link_types(project.link_types)
