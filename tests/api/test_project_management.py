@@ -340,3 +340,53 @@ def test_scoped_entity_create_and_update(
         assert project.exists(entity_type, create_id) is allowed
         stored = project.get(entity_type, entity_id)
         assert stored["data"].get("scopedManagementTest", False) is allowed
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_scoped_force_delete(
+    project_manager_access: ProjectManagerAccess, bulk: bool
+) -> None:
+    access = project_manager_access
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        folder_id = project.create(
+            "folder", name="published", folder_type=project.folder_types[0]
+        )
+        product_id = project.create(
+            "product", name="renderMain", product_type="render", folder_id=folder_id
+        )
+        version_id = project.create("version", version=1, product_id=product_id)
+        assert access.permissions(project)["project"]["force_delete"] is False
+
+        if bulk:
+            response = access.user.post(
+                f"/api/projects/{project.name}/operations",
+                json={
+                    "operations": [
+                        {
+                            "type": "delete",
+                            "entityType": "folder",
+                            "entityId": folder_id,
+                            "force": True,
+                        }
+                    ]
+                },
+            )
+            assert response.status_code == 200, response.text
+            result = response.json()["operations"][0]
+            assert result["success"] is allowed, result
+            status = result["status"]
+        else:
+            response = access.user.delete(
+                f"/api/projects/{project.name}/folders/{folder_id}",
+                params={"force": "true"},
+            )
+            status = response.status_code
+
+        assert status == (204 if allowed else 403), response.text
+        for entity_type, entity_id in (
+            ("folder", folder_id),
+            ("product", product_id),
+            ("version", version_id),
+        ):
+            assert project.exists(entity_type, entity_id) is not allowed

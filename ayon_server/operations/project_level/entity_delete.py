@@ -23,7 +23,11 @@ async def delete_project_level_entity(
     if user:
         await entity.ensure_delete_access(user)
 
-    if operation.force and user and not user.is_manager:
+    if (
+        operation.force
+        and user
+        and not (user.is_manager or user.is_project_manager(project_name))
+    ):
         if not user.permissions(project_name).project.force_delete:
             raise ForbiddenException("You are not allowed to force delete")
 
