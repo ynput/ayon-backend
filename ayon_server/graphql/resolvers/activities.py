@@ -248,7 +248,7 @@ async def get_activities(
             )
             """
         )
-    elif not user.is_manager:
+    elif not (user.is_manager or user.is_project_manager(project_name)):
         # normal users can see activities that match their readable categories
         accessible_categories = await ActivityCategories.get_accessible_categories(
             user,

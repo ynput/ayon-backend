@@ -622,3 +622,37 @@ def test_scoped_list_folder_ownership(
         else:
             assert folder is not None
             assert folder["label"] == ("Updated" if allowed else "Other user's folder")
+
+
+def test_scoped_activity_creation(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    for project in (access.project_a, access.project_b):
+        allowed = project is access.project_a
+        response = access.api.put(
+            f"/api/accessGroups/{access.group}/{project.name}",
+            json={
+                "project": {"manage": allowed},
+                "activities": {"enabled": True, "activities": []},
+            },
+        )
+        assert response.status_code == 204, response.text
+        deadline = time.monotonic() + 10
+        while True:
+            permissions = access.permissions(project)
+            if (
+                permissions["activities"]["enabled"]
+                and not permissions["activities"]["activities"]
+            ):
+                break
+            assert time.monotonic() < deadline, permissions
+            time.sleep(0.1)
+        folder_id = project.create(
+            "folder", name="comments", folder_type=project.folder_types[0]
+        )
+        response = access.user.post(
+            f"/api/projects/{project.name}/folder/{folder_id}/activities",
+            json={"activityType": "comment", "body": "Scoped manager comment"},
+        )
+        assert response.status_code == (201 if allowed else 403), response.text
