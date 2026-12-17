@@ -172,13 +172,17 @@ class SystemMetrics:
         total_size = 0
 
         for project_name in project_names:
-            # Uploads size
+            # Uploads size, including their filmstrips
+            # (filmstrips created before the size was recorded are not counted)
             res = await Postgres.fetch(
-                f"SELECT SUM(size) FROM project_{project_name}.files"
+                f"""
+                SELECT SUM(
+                    size + COALESCE((data->'filmstrip'->>'size')::BIGINT, 0)
+                )
+                FROM project_{project_name}.files
+                """
             )
             uploads_size = res[0]["sum"] or 0
-            total_size += uploads_size
-
             project_size = uploads_size
 
             # Thumbnails size (originals)
@@ -198,6 +202,7 @@ class SystemMetrics:
 
             thumbnails_size = res[0]["sum"] or 0
             project_size += thumbnails_size
+            total_size += project_size
 
             m = Metric(
                 "storage_utilization_project",
