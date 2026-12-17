@@ -8,6 +8,10 @@ from typing import Any, Literal, TypeVar, cast
 from pydantic import BaseModel
 from redis import asyncio as aioredis
 from redis.asyncio.client import PubSub
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialWithJitterBackoff
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from ayon_server.config import ayonconfig
 from ayon_server.logging import logger
@@ -122,10 +126,30 @@ class Redis:
         # A blocking pool makes requests wait for a free connection.
         # The default pool raises "Too many connections" instead, which
         # fails requests (HTTP 500) during bursts of concurrent requests.
+        #
+        # A client created with `from_pool` doesn't apply its default retry
+        # policy, so connections from this pool must get one here. Without it
+        # they never retry (Retry(NoBackoff(), 0)).
+        #
+        # After a Redis/Dragonfly master failover the pool still holds
+        # connections to the old master. Each of them failed its next command
+        # with "Connection lost" (HTTP 500), for as long as it took to use
+        # every pooled connection once. With retries, a failed command is
+        # sent again over a new connection, which resolves the service to
+        # the new master. The health check pings a connection that has been
+        # idle for a while before using it, so a dead connection whose
+        # peer doesn't answer at all is found by the ping, not the command.
+        #
         pool = aioredis.BlockingConnectionPool.from_url(
             ayonconfig.redis_url,
             max_connections=ayonconfig.redis_pool_size,
             timeout=ayonconfig.redis_pool_timeout,
+            retry=Retry(
+                ExponentialWithJitterBackoff(cap=1.0, base=0.05),
+                ayonconfig.redis_retries,
+            ),
+            retry_on_error=[RedisConnectionError, RedisTimeoutError],
+            health_check_interval=ayonconfig.redis_health_check_interval,
         )
         cls.redis_pool = aioredis.Redis.from_pool(pool)
 
@@ -152,6 +176,13 @@ class Redis:
             await cls.connect()
         value = await cls.redis_pool.get(f"{cls.prefix}{namespace}-{key}")
         return value
+
+    @classmethod
+    async def getdel(cls, namespace: str, key: str) -> Any:
+        """Get a value from Redis and delete it atomically."""
+        if not cls.connected:
+            await cls.connect()
+        return await cls.redis_pool.getdel(f"{cls.prefix}{namespace}-{key}")
 
     @classmethod
     async def get_json(cls, namespace: str, key: str) -> Any:

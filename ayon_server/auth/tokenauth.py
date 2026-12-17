@@ -160,7 +160,7 @@ async def create_guest_user_session(
     return LoginResponseModel(
         detail=f"Guest user {email} logged in",
         token=session.token,
-        user=session.user,
+        user=session.user_entity.as_user(session.user_entity),
         redirect_url=redirect_url,
     )
 
