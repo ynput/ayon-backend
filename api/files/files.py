@@ -28,8 +28,8 @@ from ayon_server.helpers.filmstrip import (
     get_filmstrip_payload_response,
 )
 from ayon_server.helpers.preview import (
-    create_video_thumbnail,
     get_file_preview_response,
+    get_file_still,
 )
 from ayon_server.helpers.thumbnails import PlaceholderOption
 from ayon_server.lib.postgres import Postgres
@@ -380,30 +380,5 @@ async def get_project_file_still(
     """
 
     await user.ensure_project_access(project_name)
-
-    storage = await Storages.project(project_name)
-
-    if storage.storage_type == "local":
-        path = await storage.get_path(file_id)
-
-        if not os.path.isfile(path):
-            raise NotFoundException("file not found")
-
-    elif storage.storage_type == "s3":
-        path = await storage.get_signed_url(file_id)
-
-    else:
-        # Should not happen, but just in case
-        raise BadRequestException("File storage is not supported")
-
-    try:
-        content = await create_video_thumbnail(
-            path,
-            timestamp=timestamp,
-            thumbnail=False,
-        )
-    except Exception as e:
-        logger.error(f"Failed to create video thumbnail: {e}")
-        raise NotFoundException("No still frame available")
-
+    content = await get_file_still(project_name, file_id, timestamp)
     return Response(content, media_type="image/jpeg")

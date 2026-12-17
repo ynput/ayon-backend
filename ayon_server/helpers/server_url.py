@@ -14,28 +14,39 @@ from ayon_server.helpers.cloud import CloudUtils
 from ayon_server.logging import logger
 
 
-async def get_server_url() -> str | None:
-    """Return the public URL of the server, or None if it is not known.
+async def sync_server_url() -> str | None:
+    """Store the server URL Ynput Cloud reports for a managed instance.
 
-    Ynput Cloud knows the URL of the instances it manages. If it reports one,
-    the server config is updated to match, so the settings show what is used.
-    Otherwise the URL comes from the server config (see remember_server_url).
+    Runs at server start, so a URL changed on Ynput Cloud is picked up
+    without asking Ynput Cloud on every request.
+    Returns that URL, or None if the instance is not managed (or the cloud
+    is unreachable).
     """
-    server_config = await get_server_config()
-    stored_url = server_config.server_url.rstrip("/")
     try:
         cloud_info = await CloudUtils.get_cloud_info()
     except Exception:
-        return stored_url or None
+        return None
+    if not (cloud_info.managed and cloud_info.server_url):
+        return None
 
-    if cloud_info.server_url and cloud_info.managed:
-        cloud_url = cloud_info.server_url.rstrip("/")
-        if cloud_url != stored_url:
-            await update_server_config({"server_url": cloud_url})
-            logger.info(f"Server URL set to {cloud_url} (from Ynput Cloud)")
-        return cloud_url
+    cloud_url = cloud_info.server_url.rstrip("/")
+    server_config = await get_server_config()
+    if cloud_url != server_config.server_url.rstrip("/"):
+        await update_server_config({"server_url": cloud_url})
+        logger.info(f"Server URL set to {cloud_url} (from Ynput Cloud)")
+    return cloud_url
 
-    return stored_url or None
+
+async def get_server_url() -> str | None:
+    """Return the public URL of the server, or None if it is not known.
+
+    The URL comes from the server config (see remember_server_url and
+    sync_server_url). Ynput Cloud is asked only when none is stored:
+    it must not be on the path of every request, because the server
+    would hang with it when it is unreachable.
+    """
+    server_config = await get_server_config()
+    return server_config.server_url.rstrip("/") or await sync_server_url()
 
 
 async def remember_server_url(request: Request) -> None:
