@@ -143,6 +143,48 @@ def test_project_manager_keeps_global_user_identity(
     }
 
 
+def test_recreated_global_group_does_not_restore_deleted_override(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    response = access.user.get("/api/users/me")
+    assert response.status_code == 200, response.text
+    user_name = response.json()["name"]
+    group_url = f"/api/accessGroups/{access.group}/_"
+    assert access.permissions(access.project_a)["project"]["manage"] is True
+
+    response = access.api.delete(group_url)
+    assert response.status_code == 204, response.text
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            response = access.api.get(f"/api/users/{user_name}")
+            assert response.status_code == 200, response.text
+            groups = response.json()["data"].get("accessGroups", {})
+            if all(access.group not in names for names in groups.values()):
+                break
+            assert time.monotonic() < deadline, groups
+            time.sleep(0.1)
+    finally:
+        response = access.api.put(group_url, json={"project": {"manage": False}})
+        assert response.status_code == 204, response.text
+
+    response = access.api.patch(
+        f"/api/users/{user_name}/accessGroups",
+        json={
+            "accessGroups": [
+                {"project": project.name, "accessGroups": [access.group]}
+                for project in (access.project_a, access.project_b)
+            ]
+        },
+    )
+    assert response.status_code == 204, response.text
+    deadline = time.monotonic() + 10
+    while access.permissions(access.project_a)["project"]["manage"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+
+
 def test_project_rename_preserves_management_override(
     project_manager_access: ProjectManagerAccess,
 ) -> None:
