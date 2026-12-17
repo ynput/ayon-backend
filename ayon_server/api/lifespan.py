@@ -43,6 +43,10 @@ async def load_access_groups() -> None:
     await AccessGroups.load()
     EventStream.subscribe("access_group.updated", AccessGroups.update_hook, True)
     EventStream.subscribe("access_group.deleted", AccessGroups.update_hook, True)
+    EventStream.subscribe("entity.project.renamed", AccessGroups.update_hook, True)
+    EventStream.subscribe(
+        "entity.project_skeleton.renamed", AccessGroups.update_hook, True
+    )
 
 
 def init_addon_endpoints(target_app: "FastAPI") -> None:
