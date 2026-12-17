@@ -143,6 +143,42 @@ def test_project_manager_keeps_global_user_identity(
     }
 
 
+def test_project_rename_preserves_management_override(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    response = access.api.put(
+        f"/api/accessGroups/{access.group}/_", json={"project": {"manage": True}}
+    )
+    assert response.status_code == 204, response.text
+    deadline = time.monotonic() + 10
+    while not access.permissions(access.project_b)["project"]["manage"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+    access.set_manage(False)
+
+    old_name = access.project_a.name
+    new_name = f"{old_name}_renamed"
+    response = access.api.post(
+        f"/api/projects/{old_name}/rename", json={"name": new_name}
+    )
+    assert response.status_code == 204, response.text
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            response = access.user.get(f"/api/users/me/permissions/{new_name}")
+            assert response.status_code == 200, response.text
+            if not response.json()["project"]["manage"]:
+                break
+            assert time.monotonic() < deadline, response.text
+            time.sleep(0.1)
+    finally:
+        response = access.api.post(
+            f"/api/projects/{new_name}/rename", json={"name": old_name}
+        )
+        assert response.status_code == 204, response.text
+
+
 def test_project_management_grant_and_revoke(
     project_manager_access: ProjectManagerAccess,
 ) -> None:
