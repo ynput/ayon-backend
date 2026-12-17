@@ -118,7 +118,11 @@ async def test_server_config_can_switch_the_check_off(
 ) -> None:
     set_server_config(fake_redis, check_session_ip=False)
     session = await Session.create(make_user(), make_request("1.1.1.10"))
-    assert await Session.check(session.token, make_request("2.2.2.2")) is not None
+    checked = await Session.check(session.token, make_request("2.2.2.2"))
+    assert checked is not None
+    # Rebound, so later requests from 2.2.2.2 skip the config read
+    assert checked.client_info is not None
+    assert checked.client_info.ip == "2.2.2.2"
 
 
 @pytest.mark.anyio

@@ -212,15 +212,14 @@ class Session:
                     )
 
                     auth_config = await get_authentication_config()
-                    if not auth_config.check_session_ip:
-                        pass
-                    elif is_same_ip_range(
+                    if not auth_config.check_session_ip or is_same_ip_range(
                         session.client_info.ip,
                         real_ip,
                         parse_ip_ranges(auth_config.session_ip_allowed_ranges),
                     ):
-                        # CIDR ranges are nested or disjoint, so following
-                        # the client inside a range never lets it leave it
+                        # Follow the client so the config is not read on every
+                        # request. CIDR ranges are nested or disjoint, so
+                        # following it inside a range never lets it leave it
                         session.client_info.ip = real_ip
                         session.client_info.location = get_client_info(request).location
                         await cls.store(session)
