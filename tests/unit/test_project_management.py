@@ -1,6 +1,10 @@
 import pytest
 
-from api.users.permissions import get_my_project_permissions
+from api.users.permissions import (
+    build_user_permissions_model,
+    get_my_project_permissions,
+    get_user_project_permissions,
+)
 from ayon_server.access.access_groups import AccessGroups
 from ayon_server.access.permissions import Permissions, ProjectManagementPermissions
 from ayon_server.entities import UserEntity
@@ -214,6 +218,72 @@ def scoped_manager(monkeypatch: pytest.MonkeyPatch) -> UserEntity:
         },
         exists=True,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("guest", [False, True])
+async def test_project_permission_responses_include_effective_management_rights(
+    scoped_manager: UserEntity, monkeypatch: pytest.MonkeyPatch, guest: bool
+) -> None:
+    scoped_manager.data["isGuest"] = guest
+    global_manager = UserEntity(
+        {"name": "manager", "data": {"isManager": True}}, exists=True
+    )
+
+    async def load_user(user_name: str) -> UserEntity:
+        assert user_name == scoped_manager.name
+        return scoped_manager
+
+    monkeypatch.setattr(UserEntity, "load", load_user)
+    all_permissions = build_user_permissions_model(scoped_manager)
+    assert all_permissions.projects is not None
+    for project_name in ("project_a", "project_b", "_", ""):
+        individual = await get_my_project_permissions(project_name, scoped_manager)
+        other_user = await get_user_project_permissions(
+            project_name, scoped_manager.name, global_manager
+        )
+        project = individual.project
+        implied = project_name == "project_a" and not guest
+        assert project.anatomy == (2 if implied else 0)
+        assert project.settings == (2 if implied else 0)
+        assert project.force_delete is implied
+        assert project.access == 0
+        assert all_permissions.projects[project_name] == individual == other_user
+        assert scoped_manager.permissions(project_name).project.anatomy == 0
+        assert scoped_manager.permissions(project_name).project.settings == 0
+        assert scoped_manager.permissions(project_name).project.force_delete is False
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("manage", [False, True])
+async def test_explicit_project_permissions_are_preserved(
+    monkeypatch: pytest.MonkeyPatch, manage: bool
+) -> None:
+    configured = Permissions.from_record(
+        {
+            "project": {
+                "manage": manage,
+                "anatomy": 1,
+                "access": 2,
+                "settings": 1,
+                "force_delete": True,
+            },
+            "read": {"enabled": True, "access_list": []},
+        }
+    )
+    monkeypatch.setattr(AccessGroups, "access_groups", {("artist", "_"): configured})
+    user = UserEntity(
+        {"name": "artist", "data": {"accessGroups": {"project_a": ["artist"]}}},
+        exists=True,
+    )
+
+    result = await get_my_project_permissions("project_a", user)
+    assert result.project.anatomy == (2 if manage else 1)
+    assert result.project.settings == (2 if manage else 1)
+    assert result.project.access == 2
+    assert result.project.force_delete is True
+    assert result.read == configured.read
+    assert configured.project.anatomy == configured.project.settings == 1
 
 
 @pytest.mark.parametrize("key", ["project.anatomy", "project.settings"])

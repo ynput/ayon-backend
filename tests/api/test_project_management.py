@@ -101,7 +101,14 @@ def test_project_manager_permissions(
 ) -> None:
     access = project_manager_access
 
-    assert access.permissions(access.project_a)["project"]["manage"] is True
+    project_a = access.permissions(access.project_a)
+    assert project_a["project"] == {
+        "manage": True,
+        "anatomy": 2,
+        "access": 0,
+        "settings": 2,
+        "force_delete": True,
+    }
     project_b = access.permissions(access.project_b)
     assert project_b["project"]["manage"] is False
     assert project_b["read"]["enabled"] is True
@@ -111,7 +118,10 @@ def test_project_manager_permissions(
     assert response.status_code == 200, response.text
     permissions = response.json()
     assert permissions["user_level"] == "user"
-    assert permissions["projects"][access.project_a.name]["project"]["manage"] is True
+    assert (
+        permissions["projects"][access.project_a.name]["project"]
+        == project_a["project"]
+    )
     assert permissions["projects"][access.project_b.name]["project"]["manage"] is False
     assert permissions["studio"]["create_projects"] is False
     assert permissions["studio"]["list_all_users"] is False
@@ -146,7 +156,12 @@ def test_project_management_grant_and_revoke(
     for manage in (False, True, False):
         access.set_manage(manage)
 
-        assert access.permissions(access.project_a)["project"]["manage"] is manage
+        project_a_permissions = access.permissions(access.project_a)["project"]
+        assert project_a_permissions["manage"] is manage
+        assert project_a_permissions["anatomy"] == (2 if manage else 0)
+        assert project_a_permissions["settings"] == (2 if manage else 0)
+        assert project_a_permissions["force_delete"] is manage
+        assert project_a_permissions["access"] == 0
         assert access.permissions(access.project_b)["project"]["manage"] is False
         for project in (access.project_a, access.project_b):
             allowed = manage and project is access.project_a
@@ -373,7 +388,7 @@ def test_scoped_force_delete(
             "product", name="renderMain", product_type="render", folder_id=folder_id
         )
         version_id = project.create("version", version=1, product_id=product_id)
-        assert access.permissions(project)["project"]["force_delete"] is False
+        assert access.permissions(project)["project"]["force_delete"] is allowed
 
         if bulk:
             response = access.user.post(
