@@ -5,7 +5,7 @@ from fastapi import BackgroundTasks, Query
 from ayon_server.access.permissions import Permissions
 from ayon_server.access.project_management_grants import (
     ensure_management_group_unchanged,
-    lock_project_management,
+    lock_management_grants,
 )
 from ayon_server.api.dependencies import (
     AccessGroupName,
@@ -223,7 +223,7 @@ async def save_access_group(
     scope = "public" if project_name == "_" else f"project_{project_name}"
 
     async with Postgres.transaction():
-        await lock_project_management([project_name])
+        await lock_management_grants([project_name])
         if not user.is_manager:
             await ensure_management_group_unchanged(
                 project_name, access_group_name, data
@@ -285,7 +285,7 @@ async def delete_access_group(
     """
 
     async with Postgres.transaction():
-        await lock_project_management([project_name])
+        await lock_management_grants([project_name])
         if not user.is_manager:
             await ensure_management_group_unchanged(
                 project_name, access_group_name, None

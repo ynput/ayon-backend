@@ -13,7 +13,7 @@ from ayon_server.access.permissions import Permissions, ProjectManagementPermiss
 from ayon_server.access.project_management_grants import (
     ensure_management_group_unchanged,
     ensure_management_membership_unchanged,
-    lock_project_management,
+    lock_management_grants,
 )
 from ayon_server.entities import UserEntity
 from ayon_server.events import EventStream
@@ -127,7 +127,7 @@ async def test_lock_order_is_consistent(monkeypatch: pytest.MonkeyPatch) -> None
     lock = AsyncMock()
     monkeypatch.setattr(Postgres, "advisory_xact_lock", lock)
 
-    await lock_project_management(["project_b", "project_a", "project_b"])
+    await lock_management_grants(["project_b", "project_a", "project_b"])
 
     assert lock.await_args_list == [
         call("project-management:studio", shared=True),
@@ -142,7 +142,7 @@ async def test_global_group_write_takes_exclusive_lock(
     lock = AsyncMock()
     monkeypatch.setattr(Postgres, "advisory_xact_lock", lock)
 
-    await lock_project_management(["_"])
+    await lock_management_grants(["_"])
 
     lock.assert_awaited_once_with("project-management:studio", shared=False)
 

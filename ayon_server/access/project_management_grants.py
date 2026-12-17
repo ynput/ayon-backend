@@ -5,8 +5,12 @@ from ayon_server.exceptions import ForbiddenException, NotFoundException
 from ayon_server.lib.postgres import Postgres
 
 
-async def lock_project_management(project_names: list[str]) -> None:
-    """Keep grant checks and writes consistent within the caller's transaction."""
+async def lock_management_grants(project_names: list[str]) -> None:
+    """Keep grant checks and writes consistent within the caller's transaction.
+
+    Global writes take the studio lock exclusively; project operations share it
+    and take their project locks in a consistent order.
+    """
     await Postgres.advisory_xact_lock(
         "project-management:studio", shared="_" not in project_names
     )
@@ -28,19 +32,18 @@ async def _management_grants(
     if project is None:
         raise NotFoundException(f"Project {project_name} not found")
 
-    schemas = ["public"]
-    if project["skeleton"] != "true":
-        schemas.append(f"project_{project_name}")
-    grants = []
-    for schema in schemas:
+    async def read_grants(schema: str) -> dict[str, bool]:
         rows = await Postgres.fetch(f"SELECT name, data FROM {schema}.access_groups")
-        grants.append(
-            {
-                row["name"]: Permissions.from_record(row["data"]).project.manage
-                for row in rows
-            }
-        )
-    return grants[0], grants[1] if len(grants) > 1 else {}
+        return {
+            row["name"]: Permissions.from_record(row["data"]).project.manage
+            for row in rows
+        }
+
+    global_grants = await read_grants("public")
+    project_overrides = {}
+    if project["skeleton"] != "true":
+        project_overrides = await read_grants(f"project_{project_name}")
+    return global_grants, project_overrides
 
 
 async def ensure_management_group_unchanged(
@@ -50,13 +53,15 @@ async def ensure_management_group_unchanged(
 
     None represents deleting a project override and restoring the global grant.
     """
-    global_grants, overrides = await _management_grants(project_name)
-    inherited = global_grants.get(group_name, False)
-    before = overrides.get(group_name, inherited)
-    after = inherited if permissions is None else permissions.project.manage
+    _, overrides = await _management_grants(project_name)
     has_override = group_name in overrides
-    creates_or_deletes_override = (permissions is not None) != has_override
-    if before != after or creates_or_deletes_override:
+    changes_override = (permissions is not None) != has_override
+    changes_grant = (
+        permissions is not None
+        and has_override
+        and permissions.project.manage != overrides[group_name]
+    )
+    if changes_override or changes_grant:
         raise ForbiddenException(
             "Only global managers can change project management grants or inheritance"
         )

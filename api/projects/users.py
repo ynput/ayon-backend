@@ -2,7 +2,7 @@ import copy
 
 from ayon_server.access.project_management_grants import (
     ensure_management_membership_unchanged,
-    lock_project_management,
+    lock_management_grants,
 )
 from ayon_server.api.dependencies import (
     AllowProjectSkeleton,
@@ -77,7 +77,7 @@ async def update_project_user(
 
     async with Postgres.transaction():
         if not user.is_manager:
-            await lock_project_management([project_name])
+            await lock_management_grants([project_name])
         target_user = await UserEntity.load(user_name, for_update=True)
         target_user_ag = copy.deepcopy(target_user.data.get("accessGroups", {}))
         if not user.is_manager:

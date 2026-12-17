@@ -6,7 +6,7 @@ from fastapi import Body
 
 from ayon_server.access.project_management_grants import (
     ensure_management_membership_unchanged,
-    lock_project_management,
+    lock_management_grants,
 )
 from ayon_server.api.dependencies import CurrentUser
 from ayon_server.api.responses import EmptyResponse
@@ -80,7 +80,7 @@ async def set_projects_access(
 
     async with Postgres.transaction():
         if not current_user.is_manager:
-            await lock_project_management(
+            await lock_management_grants(
                 [name for name in projects_to_check if name in all_project_names]
             )
         target_users = {}
