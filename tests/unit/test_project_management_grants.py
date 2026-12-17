@@ -26,18 +26,20 @@ pytestmark = pytest.mark.anyio
 @pytest.mark.parametrize(
     "global_grant, override, requested, allowed",
     [
-        (False, None, False, True),
+        (False, None, False, False),
         (False, None, True, False),
-        (True, None, True, True),
+        (True, None, True, False),
         (True, None, False, False),
+        (False, None, None, True),
+        (True, None, None, True),
         (False, True, True, True),
         (False, True, False, False),
         (True, False, True, False),
         (True, False, False, True),
         (True, False, None, False),
         (False, True, None, False),
-        (True, True, None, True),
-        (False, False, None, True),
+        (True, True, None, False),
+        (False, False, None, False),
     ],
 )
 async def test_group_management_changes(
@@ -152,7 +154,10 @@ def grant_endpoints(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         if query == "SELECT name, data FROM public.access_groups":
             return []
         if query == "SELECT name, data FROM project_project_a.access_groups":
-            return [{"name": "lead", "data": {"project": {"manage": True}}}]
+            return [
+                {"name": "lead", "data": {"project": {"manage": True}}},
+                {"name": "artist", "data": {"project": {"manage": False}}},
+            ]
         assert "WITH deleted AS" in query
         return [{"name": "lead"}]
 

@@ -268,6 +268,40 @@ def test_delegated_group_changes(
         assert response.status_code == 204, response.text
 
 
+def test_delegated_group_cannot_pin_inherited_management(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    global_url = f"/api/accessGroups/{access.group}/_"
+    project_url = f"/api/accessGroups/{access.group}/{access.project_a.name}"
+    response = access.api.put(
+        global_url, json={"project": {"manage": True, "access": 2}}
+    )
+    assert response.status_code == 204, response.text
+    response = access.api.delete(project_url)
+    assert response.status_code == 204, response.text
+
+    deadline = time.monotonic() + 10
+    while True:
+        project = access.permissions(access.project_a)["project"]
+        if project["manage"] and project["access"] == 2:
+            break
+        assert time.monotonic() < deadline, project
+        time.sleep(0.1)
+
+    response = access.user.put(
+        project_url, json={"project": {"manage": True, "access": 2}}
+    )
+    assert response.status_code == 403, response.text
+
+    response = access.api.put(global_url, json={"project": {"manage": False}})
+    assert response.status_code == 204, response.text
+    deadline = time.monotonic() + 10
+    while access.permissions(access.project_a)["project"]["manage"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.1)
+
+
 @pytest.mark.parametrize("bulk", [False, True])
 def test_delegated_membership_cannot_revoke_management(
     project_access_admin: ProjectManagerAccess, bulk: bool

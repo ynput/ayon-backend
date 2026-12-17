@@ -209,7 +209,8 @@ async def save_access_group(
     """Create or update an access group.
 
     Use `_` as a project name to save a global access group.
-    Only global managers may change a group's project management grant.
+    Only global managers may change a group's project management grant or
+    create a project override.
     """
 
     if not user.is_manager:
@@ -265,7 +266,7 @@ async def delete_access_group(
 ):
     """Delete an access group.
 
-    Only global managers may delete overrides that change management grants.
+    Only global managers may delete project overrides.
     """
 
     if not user.is_manager:

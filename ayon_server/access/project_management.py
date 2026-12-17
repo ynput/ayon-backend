@@ -34,7 +34,7 @@ async def _management_grants(
 async def ensure_management_group_unchanged(
     project_name: str, group_name: str, permissions: Permissions | None
 ) -> None:
-    """Reject changes to a group's effective management grant.
+    """Reject changes to a group's management grant or its inheritance.
 
     None represents deleting a project override and restoring the global grant.
     """
@@ -42,9 +42,11 @@ async def ensure_management_group_unchanged(
     inherited = global_grants.get(group_name, False)
     before = overrides.get(group_name, inherited)
     after = inherited if permissions is None else permissions.project.manage
-    if before != after:
+    has_override = group_name in overrides
+    creates_or_deletes_override = (permissions is not None) != has_override
+    if before != after or creates_or_deletes_override:
         raise ForbiddenException(
-            "Only global managers can grant or revoke project management rights"
+            "Only global managers can change project management grants or inheritance"
         )
 
 
