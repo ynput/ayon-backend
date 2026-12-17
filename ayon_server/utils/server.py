@@ -23,15 +23,8 @@ def is_internal_ip(ip: str) -> bool:
 
 
 def parse_ip_ranges(items: Iterable[str]) -> list[IPNetwork]:
-    """Parse IP ranges in CIDR notation, skipping invalid entries
-
-    The server configuration rejects invalid entries when it is saved.
-    """
-    ranges: list[IPNetwork] = []
-    for item in items:
-        with contextlib.suppress(ValueError):
-            ranges.append(ipaddress.ip_network(item.strip(), strict=False))
-    return ranges
+    """Parse IP ranges in CIDR notation (validated by the server config)"""
+    return [ipaddress.ip_network(item, strict=False) for item in items]
 
 
 def is_same_ip_range(ip1: str, ip2: str, ranges: list[IPNetwork]) -> bool:

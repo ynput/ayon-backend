@@ -212,17 +212,25 @@ class Session:
                     )
 
                     auth_config = await get_authentication_config()
-                    if auth_config.check_session_ip and not is_same_ip_range(
+                    if not auth_config.check_session_ip:
+                        pass
+                    elif is_same_ip_range(
                         session.client_info.ip,
                         real_ip,
                         parse_ip_ranges(auth_config.session_ip_allowed_ranges),
                     ):
+                        # CIDR ranges are nested or disjoint, so following
+                        # the client inside a range never lets it leave it
+                        session.client_info.ip = real_ip
+                        session.client_info.location = get_client_info(request).location
+                        await cls.store(session)
+                    else:
                         r = f"Stored: {session.client_info.ip}, current: {real_ip}"
                         await cls.delete(token, f"Client IP mismatch: {r}")
                         return None
 
-                # Site ID change refreshes client metadata,
-                # but must never rebind the session to a new IP
+                # Site ID change refreshes client metadata, but must never
+                # rebind the session to a new IP (only a range match does)
                 site_id = request.headers.get("x-ayon-site-id")
                 if session.client_info.site_id != site_id:
                     client_info = get_client_info(request)

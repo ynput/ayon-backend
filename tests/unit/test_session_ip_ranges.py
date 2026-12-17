@@ -25,12 +25,6 @@ def set_server_config(store: dict[str, Any], **authentication: Any) -> None:
     store["server-config"] = json_dumps({"authentication": authentication})
 
 
-def test_parse_ip_ranges_skips_invalid_entries() -> None:
-    ranges = parse_ip_ranges([" 198.51.100.0/24", "nonsense", "2001:db8::/32 "])
-    assert [str(r) for r in ranges] == ["198.51.100.0/24", "2001:db8::/32"]
-    assert parse_ip_ranges([]) == []
-
-
 @pytest.mark.parametrize(
     ("ip1", "ip2", "expected"),
     [
@@ -69,6 +63,28 @@ async def test_session_survives_ip_change_inside_range(
 ) -> None:
     set_server_config(fake_redis, session_ip_allowed_ranges=["1.1.1.0/24"])
     session = await Session.create(make_user(), make_request("1.1.1.10"))
+    assert await Session.check(session.token, make_request("1.1.1.20")) is not None
+
+
+@pytest.mark.anyio
+async def test_session_follows_ip_inside_range(
+    fake_redis: dict[str, Any],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ayon_server.config import serverconfig
+
+    set_server_config(fake_redis, session_ip_allowed_ranges=["1.1.1.0/24"])
+    session = await Session.create(make_user(), make_request("1.1.1.10"))
+    checked = await Session.check(session.token, make_request("1.1.1.20"))
+    assert checked is not None
+    assert checked.client_info is not None
+    assert checked.client_info.ip == "1.1.1.20"
+
+    # Rebound: the next request from the new IP does not read the config
+    async def fail() -> AuthenticationModel:
+        raise AssertionError("config read")
+
+    monkeypatch.setattr(serverconfig, "get_authentication_config", fail)
     assert await Session.check(session.token, make_request("1.1.1.20")) is not None
 
 
