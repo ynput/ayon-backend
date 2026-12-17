@@ -364,6 +364,88 @@ def test_delegated_membership_cannot_revoke_management(
     assert access.permissions(access.project_a)["project"]["manage"] is True
 
 
+@pytest.mark.parametrize("bulk", [False, True])
+def test_skeleton_membership_uses_inherited_management_grants(
+    api: httpx.Client, other_user: httpx.Client, bulk: bool
+) -> None:
+    suffix = uuid.uuid4().hex[:8]
+    project = f"apitest_{suffix}"
+    delegate = f"delegate_{suffix}"
+    artist = f"artist_{suffix}"
+    lead = f"lead_{suffix}"
+    response = other_user.get("/api/users/me")
+    assert response.status_code == 200, response.text
+    user_name = response.json()["name"]
+    groups_created = []
+    project_created = False
+
+    try:
+        for group, permissions in (
+            (delegate, {"access": 2}),
+            (artist, {}),
+            (lead, {"manage": True}),
+        ):
+            response = api.put(
+                f"/api/accessGroups/{group}/_",
+                json={"project": permissions},
+            )
+            assert response.status_code == 204, response.text
+            groups_created.append(group)
+        response = api.post(
+            "/api/projects",
+            json={"name": project, "code": suffix, "skeleton": True},
+        )
+        assert response.status_code == 201, response.text
+        project_created = True
+        response = api.patch(
+            f"/api/users/{user_name}/accessGroups",
+            json={
+                "accessGroups": [
+                    {"project": project, "accessGroups": [delegate, artist]}
+                ]
+            },
+        )
+        assert response.status_code == 204, response.text
+        deadline = time.monotonic() + 10
+        while True:
+            response = other_user.get("/api/users/me/permissions")
+            assert response.status_code == 200, response.text
+            project_permissions = response.json()["projects"].get(project, {})
+            if project_permissions.get("project", {}).get("access") == 2:
+                break
+            assert time.monotonic() < deadline, response.text
+            time.sleep(0.1)
+
+        def update(groups: list[str]) -> httpx.Response:
+            if bulk:
+                return other_user.post(
+                    "/api/access", json={user_name: {project: groups}}
+                )
+            return other_user.patch(
+                f"/api/projects/{project}/users/{user_name}", json=groups
+            )
+
+        response = update([delegate])
+        assert response.status_code == (204 if bulk else 200), response.text
+        response = update([delegate, lead])
+        assert response.status_code == 403, response.text
+        response = api.get(f"/api/users/{user_name}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["accessGroups"][project] == [delegate]
+    finally:
+        if project_created:
+            response = api.patch(
+                f"/api/users/{user_name}/accessGroups",
+                json={"accessGroups": [{"project": project, "accessGroups": []}]},
+            )
+            assert response.status_code == 204, response.text
+            response = api.delete(f"/api/projects/{project}")
+            assert response.status_code == 204, response.text
+        for group in groups_created:
+            response = api.delete(f"/api/accessGroups/{group}/_")
+            assert response.status_code == 204, response.text
+
+
 @pytest.fixture
 def entity_manager_access(
     project_manager_access: ProjectManagerAccess,

@@ -1,5 +1,5 @@
 from ayon_server.access.permissions import Permissions
-from ayon_server.exceptions import ForbiddenException
+from ayon_server.exceptions import ForbiddenException, NotFoundException
 from ayon_server.lib.postgres import Postgres
 
 
@@ -19,8 +19,18 @@ async def _management_grants(
     project_name: str,
 ) -> tuple[dict[str, bool], dict[str, bool]]:
     # Read the database rather than the asynchronously refreshed access-group cache.
+    project = await Postgres.fetchrow(
+        "SELECT data->>'isSkeleton' AS skeleton FROM public.projects WHERE name = $1",
+        project_name,
+    )
+    if project is None:
+        raise NotFoundException(f"Project {project_name} not found")
+
+    schemas = ["public"]
+    if project["skeleton"] != "true":
+        schemas.append(f"project_{project_name}")
     grants = []
-    for schema in ("public", f"project_{project_name}"):
+    for schema in schemas:
         rows = await Postgres.fetch(f"SELECT name, data FROM {schema}.access_groups")
         grants.append(
             {
@@ -28,7 +38,7 @@ async def _management_grants(
                 for row in rows
             }
         )
-    return grants[0], grants[1]
+    return grants[0], grants[1] if len(grants) > 1 else {}
 
 
 async def ensure_management_group_unchanged(

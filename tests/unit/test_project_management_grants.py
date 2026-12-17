@@ -17,10 +17,17 @@ from ayon_server.access.project_management import (
 )
 from ayon_server.entities import UserEntity
 from ayon_server.events import EventStream
-from ayon_server.exceptions import ForbiddenException
+from ayon_server.exceptions import ForbiddenException, NotFoundException
 from ayon_server.lib.postgres import Postgres
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture(autouse=True)
+def project_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        Postgres, "fetchrow", AsyncMock(return_value={"skeleton": None})
+    )
 
 
 @pytest.mark.parametrize(
@@ -265,6 +272,73 @@ async def test_delegated_ordinary_membership_still_works(
 
     assert grant_endpoints.target.data["accessGroups"]["project_a"] == ["editor"]
     grant_endpoints.save.assert_awaited_once()
+
+
+@pytest.mark.parametrize("endpoint", ["single", "bulk"])
+@pytest.mark.parametrize(
+    "previous, new, allowed",
+    [
+        (["artist"], ["editor"], True),
+        (["artist"], ["lead"], False),
+        (["lead"], ["artist"], False),
+        (["lead"], ["lead", "artist"], True),
+    ],
+)
+async def test_skeleton_membership_uses_global_grants(
+    grant_endpoints: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: str,
+    previous: list[str],
+    new: list[str],
+    allowed: bool,
+) -> None:
+    metadata = AsyncMock(return_value={"skeleton": "true"})
+    fetch = AsyncMock(
+        return_value=[
+            {"name": "lead", "data": {"project": {"manage": True}}},
+            {"name": "artist", "data": {}},
+            {"name": "editor", "data": {}},
+        ]
+    )
+    monkeypatch.setattr(Postgres, "fetchrow", metadata)
+    monkeypatch.setattr(Postgres, "fetch", fetch)
+    grant_endpoints.target.data["accessGroups"]["project_a"] = previous.copy()
+    actor = UserEntity(
+        {"name": "delegate", "data": {"accessGroups": {"project_a": ["delegate"]}}},
+        exists=True,
+    )
+
+    async def request() -> None:
+        if endpoint == "single":
+            await users.update_project_user(actor, "project_a", "target", new)
+        else:
+            await project_access.set_projects_access(
+                actor, {"target": {"project_a": new}}
+            )
+
+    if allowed:
+        await request()
+        grant_endpoints.save.assert_awaited_once()
+        assert grant_endpoints.target.data["accessGroups"]["project_a"] == new
+    else:
+        with pytest.raises(ForbiddenException, match="Only global managers"):
+            await request()
+        grant_endpoints.save.assert_not_awaited()
+        assert grant_endpoints.target.data["accessGroups"]["project_a"] == previous
+    metadata.assert_awaited_once()
+    fetch.assert_awaited_once_with("SELECT name, data FROM public.access_groups")
+
+
+async def test_missing_project_does_not_inherit_global_grants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Postgres, "fetchrow", AsyncMock(return_value=None))
+    fetch = AsyncMock()
+    monkeypatch.setattr(Postgres, "fetch", fetch)
+
+    with pytest.raises(NotFoundException, match="Project missing not found"):
+        await ensure_management_membership_unchanged("missing", [], ["artist"])
+    fetch.assert_not_awaited()
 
 
 async def test_bulk_validates_all_users_before_saving(
