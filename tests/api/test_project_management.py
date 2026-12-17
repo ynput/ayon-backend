@@ -956,3 +956,36 @@ def test_scoped_graphql_and_rest_visibility(
         {"node": {"id": ids["managed"]}}
     ]
     assert result["data"]["restricted"][f"{entity_type}s"]["edges"] == []
+
+
+def test_kanban_visibility_matches_project_management_scope(
+    project_manager_access: ProjectManagerAccess,
+) -> None:
+    access = project_manager_access
+    ids = {}
+    for project in (access.project_a, access.project_b):
+        folder_id = project.create(
+            "folder", name="restricted", folder_type=project.folder_types[0]
+        )
+        ids[project.name] = project.create(
+            "task",
+            name="animation",
+            folder_id=folder_id,
+            task_type=project.task_types[0],
+        )
+
+    query = (
+        "{ kanban(projects: ["
+        + ", ".join(f'"{name}"' for name in ids)
+        + "]) { edges { node { id projectName } } } }"
+    )
+    response = access.user.post("/graphql", json={"query": query})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert not result.get("errors"), result
+    nodes = [edge["node"] for edge in result["data"]["kanban"]["edges"]]
+    assert {
+        "id": ids[access.project_a.name],
+        "projectName": access.project_a.name,
+    } in nodes
+    assert all(node["id"] != ids[access.project_b.name] for node in nodes)

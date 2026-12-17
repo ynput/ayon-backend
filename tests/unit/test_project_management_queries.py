@@ -9,9 +9,10 @@ from ayon_server.access.utils import folder_access_list
 from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.entities import FolderEntity, UserEntity
 from ayon_server.entity_search.search import get_access_limits
-from ayon_server.exceptions import ForbiddenException
-from ayon_server.graphql.resolvers import products, tasks, versions
+from ayon_server.exceptions import BadRequestException, ForbiddenException
+from ayon_server.graphql.resolvers import kanban, products, tasks, versions
 from ayon_server.graphql.utils import process_attrib_data
+from ayon_server.lib.postgres import Postgres
 
 pytestmark = pytest.mark.anyio
 
@@ -118,6 +119,59 @@ async def test_graphql_query_acl_scope(
         assert "tasks.assignees::text[]" in query
     if project_name == "project_a":
         folder_acl.assert_not_awaited()
+
+
+@pytest.mark.parametrize("assignees", [None, ["artist"]])
+async def test_kanban_project_management_bypasses_read_restrictions(
+    monkeypatch: pytest.MonkeyPatch,
+    scoped_manager: UserEntity,
+    assignees: list[str] | None,
+) -> None:
+    monkeypatch.setattr(
+        Postgres,
+        "fetch",
+        AsyncMock(
+            return_value=[
+                {"name": "project_a", "code": "A"},
+                {"name": "project_b", "code": "B"},
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        kanban,
+        "get_accessible_users",
+        AsyncMock(return_value={"project_a": {"lead"}, "project_b": {"lead"}}),
+    )
+    resolve = AsyncMock()
+    monkeypatch.setattr(kanban, "resolve", resolve)
+    info = SimpleNamespace(context={"user": scoped_manager})
+
+    await kanban.get_kanban.__wrapped__(
+        None, info, projects=["project_a", "project_b"], assignees_any=assignees
+    )
+
+    query = resolve.call_args.args[3]
+    managed, restricted = query.split(" UNION ALL ")
+    assert "project_project_a.tasks" in managed
+    assert ("t.assignees &&" in managed) is bool(assignees)
+    if assignees:
+        assert "artist" in managed
+    assert "project_project_b.tasks" in restricted
+    assert "t.assignees && '{lead}'" in restricted
+
+
+async def test_kanban_validates_assignees_for_project_manager(
+    monkeypatch: pytest.MonkeyPatch, scoped_manager: UserEntity
+) -> None:
+    monkeypatch.setattr(
+        Postgres, "fetch", AsyncMock(return_value=[{"name": "project_a", "code": "A"}])
+    )
+    info = SimpleNamespace(context={"user": scoped_manager})
+
+    with pytest.raises(BadRequestException):
+        await kanban.get_kanban.__wrapped__(
+            None, info, projects=["project_a"], assignees_any=["invalid'username"]
+        )
 
 
 async def test_multiple_groups_and_overrides_apply_after_grant_and_revoke(

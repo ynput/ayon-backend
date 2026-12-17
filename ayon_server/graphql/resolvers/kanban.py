@@ -189,7 +189,7 @@ async def get_kanban(
     if not user.is_manager:
         project_data = [p for p in project_data if user_has_access(user, p["name"])]
 
-    elif assignees_any:
+    if assignees_any:
         validate_user_name_list(assignees_any)
 
     if not project_data:
@@ -220,7 +220,7 @@ async def get_kanban(
         project_priority = pdata.get("priority") or DEFAULT_PRIORITY
 
         ucond = ""
-        if umap is None:
+        if umap is None or user.is_project_manager(project_name):
             if assignees_any:
                 # assignees list is already sanitized at this point
                 ucond = f"t.assignees && {SQLTool.array(assignees_any, curly=True)}"
