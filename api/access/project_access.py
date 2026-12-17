@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import Body
 
-from ayon_server.access.project_management import (
+from ayon_server.access.project_management_grants import (
     ensure_management_membership_unchanged,
     lock_project_management,
 )

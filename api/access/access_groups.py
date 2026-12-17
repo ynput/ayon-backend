@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import BackgroundTasks, Query
 
 from ayon_server.access.permissions import Permissions
-from ayon_server.access.project_management import (
+from ayon_server.access.project_management_grants import (
     ensure_management_group_unchanged,
     lock_project_management,
 )

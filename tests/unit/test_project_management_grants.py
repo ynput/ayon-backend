@@ -10,7 +10,7 @@ from api.access import access_groups, project_access
 from api.projects import users
 from ayon_server.access.access_groups import AccessGroups
 from ayon_server.access.permissions import Permissions, ProjectManagementPermissions
-from ayon_server.access.project_management import (
+from ayon_server.access.project_management_grants import (
     ensure_management_group_unchanged,
     ensure_management_membership_unchanged,
     lock_project_management,

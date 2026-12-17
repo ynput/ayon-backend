@@ -1,3 +1,5 @@
+"""Protect project management grants during access-group changes."""
+
 from ayon_server.access.permissions import Permissions
 from ayon_server.exceptions import ForbiddenException, NotFoundException
 from ayon_server.lib.postgres import Postgres
