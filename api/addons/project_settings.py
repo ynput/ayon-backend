@@ -24,6 +24,7 @@ from ayon_server.settings.set_addon_settings import set_addon_settings
 
 from .common import (
     ModifyOverridesRequestModel,
+    get_settings_source_addon,
     pin_override,
     pin_site_override,
     remove_override,
@@ -79,8 +80,7 @@ async def get_addon_project_settings(
     variant: str = Query("production"),
     as_version: str | None = Query(None, alias="as"),
 ) -> dict[str, Any]:
-    if (addon := AddonLibrary.addon(addon_name, version)) is None:
-        raise NotFoundException(f"Addon {addon_name} {version} not found")
+    addon = get_settings_source_addon(addon_name, version, as_version)
 
     if site_id:
         settings = await addon.get_project_site_settings(
@@ -106,7 +106,7 @@ async def get_addon_project_overrides(
     variant: str = Query("production"),
     as_version: str | None = Query(None, alias="as"),
 ):
-    addon = AddonLibrary.addon(addon_name, version)
+    addon = get_settings_source_addon(addon_name, version, as_version)
     studio_settings = await addon.get_studio_settings(
         variant=variant,
         as_version=as_version,
