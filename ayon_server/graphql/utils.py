@@ -21,6 +21,7 @@ def process_attrib_data(
     `data` are the resolved attribute values (see resolve_attrib), and
     for entity list items also the list item attributes
     (`list_attribute_config`), whose datetime values are converted.
+    Scoped managers bypass attribute restrictions only within their project.
     """
     attr_limit: list[str] | Literal["all"] = []
 
@@ -28,8 +29,7 @@ def process_attrib_data(
         # Guest users have no access to attributes
         attr_limit = ["fullName"]
 
-    elif user.is_manager:
-        # Managers and admins have access to all attributes
+    elif user.is_manager or (project_name and user.is_project_manager(project_name)):
         attr_limit = "all"
 
     elif (perms := user.permissions(project_name)) is None:

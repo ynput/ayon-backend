@@ -149,6 +149,12 @@ async def update_project_level_entity(
         await entity.ensure_update_access(user, thumbnail_only=thumbnail_only)
 
     if operation.entity_type == "folder":
+        if (
+            operation.force
+            and user
+            and not (user.is_manager or user.is_project_manager(project_name))
+        ):
+            raise ForbiddenException("You are not allowed to force update folders")
         await sanitize_folder_update(entity, operation, update_payload_dict)
     elif operation.entity_type == "task":
         validate_task(update_payload_dict)

@@ -19,6 +19,8 @@ class OperationModel(OPModel):
 
     Force flag may be used for delete operations to force
     recursive deletion of the children entities (if applicable).
+    For folder updates, it bypasses published-version restrictions for global
+    or scoped project managers, but does not bypass hierarchy validation.
     """
 
     id: Annotated[str, Field(default_factory=create_uuid, title="Operation ID")]
@@ -26,7 +28,7 @@ class OperationModel(OPModel):
     entity_type: Annotated[ProjectLevelEntityType, Field(title="Entity type")]
     entity_id: Annotated[str | None, Field(title="Entity ID", **EntityID.META)] = None
     data: Annotated[dict[str, Any] | None, Field(title="Data")] = None
-    force: Annotated[bool, Field(title="Force recursive deletion")] = False
+    force: Annotated[bool, Field(title="Force deletion or folder update")] = False
     as_user: str | None = None
 
 

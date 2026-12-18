@@ -16,7 +16,7 @@ from .router import router
 manager_permissions = Permissions(
     studio=StudioManagementPermissions(create_projects=True, list_all_users=True),
     project=ProjectManagementPermissions(
-        anatomy=2, access=2, settings=2, force_delete=True
+        manage=True, anatomy=2, access=2, settings=2, force_delete=True
     ),
     # we use defaults for folder access and so on
 )
@@ -54,6 +54,17 @@ class UserPermissionsModel(BaseSettingsModel):
     ] = None
 
 
+def effective_project_permissions(user: UserEntity, project_name: str) -> Permissions:
+    """Return project permissions including rights implied by project management."""
+    perms = user.permissions(project_name=project_name)
+    result = Permissions(**perms.model_dump())
+    if user.is_project_manager(project_name):
+        result.project.anatomy = 2
+        result.project.settings = 2
+        result.project.force_delete = True
+    return result
+
+
 def build_user_permissions_model(user: UserEntity) -> UserPermissionsModel:
     user_level = "admin" if user.is_admin else "manager" if user.is_manager else "user"
 
@@ -64,8 +75,7 @@ def build_user_permissions_model(user: UserEntity) -> UserPermissionsModel:
 
     project_perms = {}
     for project_name in user.data.get("accessGroups", {}):
-        perms = user.permissions(project_name=project_name)
-        project_perms[project_name] = Permissions(**perms.model_dump())
+        project_perms[project_name] = effective_project_permissions(user, project_name)
 
     return UserPermissionsModel(
         studio=default_perms.studio,
@@ -84,7 +94,8 @@ async def get_my_permissions(user: CurrentUser) -> UserPermissionsModel:
 
     The result contains the user's studio permissions
     (taken from the default access groups) and the permissions for each project
-    the user has access to.
+    the user has access to. Project permissions include rights implied by
+    project management.
     """
     return build_user_permissions_model(user)
 
@@ -98,10 +109,7 @@ async def get_my_project_permissions(
 
     if user.is_manager:
         return manager_permissions
-    perms = user.permissions(project_name=project_name)
-    if perms is None:
-        raise ForbiddenException("User does not have access to this project")
-    return Permissions(**perms.model_dump())
+    return effective_project_permissions(user, project_name)
 
 
 #
@@ -144,7 +152,4 @@ async def get_user_project_permissions(
     target_user = await UserEntity.load(user_name)
     if target_user.is_manager:
         return manager_permissions
-    perms = target_user.permissions(project_name=project_name)
-    if perms is None:
-        raise ForbiddenException("User does not have access to this project")
-    return Permissions(**perms.model_dump())
+    return effective_project_permissions(target_user, project_name)

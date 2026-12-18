@@ -146,7 +146,7 @@ class VersionEntity(ProjectLevelEntity[VersionModel]):
         await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
 
     async def ensure_create_access(self, user, **kwargs) -> None:
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(self.project_name):
             return
 
         await ensure_entity_access(
@@ -158,7 +158,7 @@ class VersionEntity(ProjectLevelEntity[VersionModel]):
         )
 
     async def ensure_update_access(self, user, **kwargs) -> None:
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(self.project_name):
             return
 
         await ensure_entity_access(

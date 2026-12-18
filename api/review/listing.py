@@ -253,7 +253,9 @@ async def get_reviewables(
             if user and user.is_guest:
                 # Remove all attributes for guest users
                 attrib = {}
-            elif user and not user.is_manager:
+            elif user and not (
+                user.is_manager or user.is_project_manager(project_name)
+            ):
                 perms = user.permissions(project_name)
                 if perms.attrib_read.enabled:
                     for k in list(attrib.keys()):

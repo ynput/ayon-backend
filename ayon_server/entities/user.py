@@ -390,6 +390,18 @@ class UserEntity(TopLevelEntity[UserModel]):
             or data.get("isService", False)
         )
 
+    def is_project_manager(self, project_name: str) -> bool:
+        """Return management rights for a project, never for studio scope.
+
+        As with permissions(), missing project membership raises ForbiddenException
+        for non-manager users.
+        """
+        if not project_name or project_name == "_" or self.is_guest:
+            return False
+        if self.is_manager:
+            return True
+        return self.permissions(project_name).project.manage
+
     def check_permissions(
         self, key: str, project_name: str | None = None, **kwargs: Any
     ) -> None:
@@ -397,6 +409,8 @@ class UserEntity(TopLevelEntity[UserModel]):
         Check if user has a specific permission.
 
         Raise forbidden exception if user does not have the permission.
+        Project managers may read and write anatomy and addon settings within
+        their project. Access administration remains a separate permission.
 
         common kwargs:
         - addon: str
@@ -406,6 +420,15 @@ class UserEntity(TopLevelEntity[UserModel]):
             return
 
         permissions = self.permissions(project_name)
+
+        if (
+            key in ("project.anatomy", "project.settings")
+            and project_name
+            and project_name != "_"
+            and not self.is_guest
+            and permissions.project.manage
+        ):
+            return
 
         try:
             group, perm_name = key.split(".")

@@ -28,6 +28,7 @@ async def get_project_links(
 
     project_name = root.project_name
     user = info.context["user"]
+    is_project_manager = user.is_manager or user.is_project_manager(project_name)
     if not user.is_manager:
         access_checker = AccessChecker()
         await access_checker.load(user, project_name)
@@ -129,7 +130,7 @@ async def get_project_links(
                 name=row["name"],
                 link_type=link_type,
                 cursor=cursor,
-                author=row["author"] if user.is_manager else None,
+                author=row["author"] if is_project_manager else None,
                 created_at=row["created_at"],
                 data=row["data"],
             )
