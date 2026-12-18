@@ -1,3 +1,4 @@
+import asyncio
 import time
 from typing import Annotated, Any
 from urllib.parse import urlparse
@@ -15,6 +16,17 @@ from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
 from ayon_server.types import Field, OPModel
 from ayon_server.version import __version__
+
+# Ynput Cloud refresh tokens. Anything else stored as `ynput_cloud_key`
+# is the legacy instance key, which is upgraded to a refresh token on first use.
+REFRESH_TOKEN_PREFIX = "ycrt_"
+ACCESS_TOKEN_KEY = "ynput_cloud_access_token"
+TOKEN_LOCK_KEY = "ynput_cloud_token_lock"
+LEGACY_UPGRADE_BACKOFF_KEY = "ynput_cloud_legacy_upgrade_backoff"
+# Refresh this long before the access token expires
+ACCESS_TOKEN_MARGIN = 300
+# Callers wait for the token request, keep it short
+TOKEN_REQUEST_TIMEOUT = 10
 
 
 class YnputCloudSubscriptionModel(OPModel):
@@ -175,6 +187,9 @@ class CloudUtils:
                 ckey = res["value"]
             await Redis.set("global", "ynput_cloud_key", ckey)
 
+        if isinstance(ckey, bytes):
+            ckey = ckey.decode()
+
         if str(ckey).lower() == "none":
             raise ForbiddenException("Ayon is not connected to Ynput Cloud [ERR 2]")
 
@@ -186,16 +201,151 @@ class CloudUtils:
             raise ServiceUnavailableException("AYON is in offline mode")
 
         instance_id = await cls.get_instance_id()
-        ynput_cloud_key = await cls.get_ynput_cloud_key()
         headers = {
             "x-ynput-cloud-instance": instance_id,
-            "x-ynput-cloud-key": ynput_cloud_key,
             "x-ynput-server-version": __version__,
         }
+        if access_token := await cls.get_access_token():
+            headers["Authorization"] = f"Bearer {access_token}"
+        else:
+            # Not upgraded yet (Ynput Cloud without refresh tokens)
+            headers["x-ynput-cloud-key"] = await cls.get_ynput_cloud_key()
         return headers
 
     @classmethod
-    async def add_ynput_cloud_key(cls, key: str) -> None:
+    async def get_access_token(cls) -> str | None:
+        """Get a valid Ynput Cloud access token, refreshing it if needed.
+
+        Returns None when only the legacy instance key can be used.
+        Server replicas share the token through Redis and refresh it
+        one at a time, because each refresh rotates the refresh token.
+        """
+        if token := await Redis.get("global", ACCESS_TOKEN_KEY):
+            return token.decode() if isinstance(token, bytes) else str(token)
+
+        deadline = time.monotonic() + TOKEN_REQUEST_TIMEOUT * 2
+        while not (lock := await Redis.acquire_lock("global", TOKEN_LOCK_KEY, 60)):
+            if time.monotonic() > deadline:
+                raise ServiceUnavailableException(
+                    "Timed out waiting for the Ynput Cloud token"
+                )
+            await asyncio.sleep(0.2)
+            if token := await Redis.get("global", ACCESS_TOKEN_KEY):
+                return token.decode() if isinstance(token, bytes) else str(token)
+
+        try:
+            if token := await Redis.get("global", ACCESS_TOKEN_KEY):
+                return token.decode() if isinstance(token, bytes) else str(token)
+            return await cls._refresh_access_token()
+        finally:
+            await Redis.release_lock("global", TOKEN_LOCK_KEY, lock)
+
+    @classmethod
+    async def _refresh_access_token(cls) -> str | None:
+        """Exchange the stored refresh token (or legacy key) for an access token.
+
+        Call only while holding TOKEN_LOCK_KEY.
+        """
+        # Another replica may have rotated the token: read it from the database
+        await Redis.delete("global", "ynput_cloud_key")
+        secret = await cls.get_ynput_cloud_key()
+        instance_id = await cls.get_instance_id()
+
+        if secret.startswith(REFRESH_TOKEN_PREFIX):
+            try:
+                res = await cls._request_token(
+                    {"instanceId": instance_id, "refreshToken": secret}
+                )
+            except httpx.HTTPError as e:
+                raise ServiceUnavailableException(
+                    f"Unable to reach Ynput Cloud: {e}"
+                ) from e
+            if res.status_code == 401:
+                # Revoked, or another server with this instance ID (a clone)
+                # rotated it. Only connecting again helps.
+                logger.warning("Ynput Cloud refused the refresh token. Disconnecting.")
+                await cls.remove_ynput_cloud_key()
+                raise ForbiddenException(
+                    "Ynput Cloud refused this server's credentials. If this server "
+                    "is a copy of another one, reset its instance ID. "
+                    "Then connect to Ynput Cloud again."
+                )
+            if res.status_code != 200:
+                raise ServiceUnavailableException(
+                    f"Unable to refresh the Ynput Cloud token [ERR {res.status_code}]"
+                )
+        else:
+            # Legacy key: upgrade it, or keep using it if Ynput Cloud can't
+            if await Redis.get("global", LEGACY_UPGRADE_BACKOFF_KEY):
+                return None
+            try:
+                res = await cls._request_token(
+                    {},
+                    headers={
+                        "x-ynput-cloud-instance": instance_id,
+                        "x-ynput-cloud-key": secret,
+                    },
+                )
+            except httpx.HTTPError as e:
+                logger.debug(f"Unable to upgrade the Ynput Cloud key: {e}")
+                await Redis.set("global", LEGACY_UPGRADE_BACKOFF_KEY, "1", ttl=3600)
+                return None
+            if res.status_code != 200:
+                logger.debug(
+                    f"Unable to upgrade the Ynput Cloud key [ERR {res.status_code}]"
+                )
+                await Redis.set("global", LEGACY_UPGRADE_BACKOFF_KEY, "1", ttl=3600)
+                return None
+            logger.info("Upgraded the Ynput Cloud key to a refresh token")
+
+        return await cls._store_tokens(res.json())
+
+    @classmethod
+    async def _request_token(
+        cls,
+        payload: dict[str, str],
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        async with httpx.AsyncClient(timeout=TOKEN_REQUEST_TIMEOUT) as client:
+            return await client.post(
+                f"{ayonconfig.ynput_cloud_api_url}/api/ayon/token",
+                json=payload,
+                headers={"x-ynput-server-version": __version__, **(headers or {})},
+            )
+
+    @classmethod
+    async def _store_tokens(cls, data: dict[str, Any]) -> str:
+        access_token = str(data["accessToken"])
+        if refresh_token := data.get("refreshToken"):
+            # Before caching the access token: a crash must not lose it
+            await cls._store_ynput_cloud_key(refresh_token)
+        else:
+            # Another replica has just rotated it and stored the new one
+            await Redis.delete("global", "ynput_cloud_key")
+        ttl = max(int(data["expiresIn"]) - ACCESS_TOKEN_MARGIN, 60)
+        await Redis.set("global", ACCESS_TOKEN_KEY, access_token, ttl=ttl)
+        return access_token
+
+    @classmethod
+    async def connect_with_code(cls, code: str) -> None:
+        """Connect to Ynput Cloud with a one-time code from the connect page"""
+        instance_id = await cls.get_instance_id()
+        try:
+            res = await cls._request_token({"instanceId": instance_id, "code": code})
+        except httpx.HTTPError as e:
+            raise ServiceUnavailableException(
+                f"Unable to reach Ynput Cloud: {e}"
+            ) from e
+        if res.status_code != 200:
+            raise ForbiddenException(
+                "The Ynput Cloud connection has expired. Please connect again. "
+                f"[ERR {res.status_code}]"
+            )
+        await cls.clear_cloud_info_cache()
+        await cls._store_tokens(res.json())
+
+    @classmethod
+    async def _store_ynput_cloud_key(cls, key: str) -> None:
         await Postgres.execute(
             """
             INSERT INTO public.secrets (name, value)
@@ -204,8 +354,13 @@ class CloudUtils:
             """,
             key,
         )
-        await cls.clear_cloud_info_cache()
         await Redis.set("global", "ynput_cloud_key", key)
+
+    @classmethod
+    async def add_ynput_cloud_key(cls, key: str) -> None:
+        await cls.clear_cloud_info_cache()
+        await Redis.delete("global", ACCESS_TOKEN_KEY)
+        await cls._store_ynput_cloud_key(key)
 
     @classmethod
     async def remove_ynput_cloud_key(
@@ -229,6 +384,7 @@ class CloudUtils:
         query = "DELETE FROM public.secrets WHERE name = 'ynput_cloud_key'"
         await Postgres.execute(query)
         await cls.clear_cloud_info_cache()
+        await Redis.delete("global", ACCESS_TOKEN_KEY)
         await Redis.delete("global", "ynput_cloud_key")
 
     @classmethod
@@ -248,12 +404,14 @@ class CloudUtils:
     async def clear_cloud_info_cache(cls) -> None:
         await Redis.delete("global", "ynput_cloud_key")
         await Redis.delete("global", "cloudinfo")
+        # retry the legacy key upgrade, e.g. after a server restart
+        await Redis.delete("global", LEGACY_UPGRADE_BACKOFF_KEY)
 
     @classmethod
     async def get_cloud_info(cls, force: bool = False) -> YnputCloudInfoModel:
         instance_id = await cls.get_instance_id()
         try:
-            ynput_cloud_key = await cls.get_ynput_cloud_key()
+            await cls.get_ynput_cloud_key()  # raises when not connected
         except (ServiceUnavailableException, ForbiddenException):
             return YnputCloudInfoModel(
                 instance_id=instance_id,
@@ -263,23 +421,33 @@ class CloudUtils:
 
         data = await Redis.get_json("global", "cloudinfo")
         if (not data) or data.get("fetched_at", 0) < time.time() - 600 or force:
-            return await cls.request_cloud_info(instance_id, ynput_cloud_key)
+            return await cls.request_cloud_info(instance_id)
         return YnputCloudInfoModel(**data)
 
     @classmethod
     async def request_cloud_info(
         cls,
         instance_id: str,
-        instance_key: str,
+        instance_key: str | None = None,
     ) -> YnputCloudInfoModel:
-        headers = {
-            "x-ynput-cloud-instance": instance_id,
-            "x-ynput-cloud-key": instance_key,
-            "x-ynput-server-version": __version__,
-        }
+        """Fetch the instance info from Ynput Cloud and cache it.
+
+        With `instance_key`, check that legacy key instead of the stored
+        credentials (connecting with a key from an older Ynput Cloud).
+        """
         try:
             if ayonconfig.offline_mode:
                 raise ServiceUnavailableException()
+
+            if instance_key:
+                headers = {
+                    "x-ynput-cloud-instance": instance_id,
+                    "x-ynput-cloud-key": instance_key,
+                    "x-ynput-server-version": __version__,
+                }
+            else:
+                # inside the try: a failure is cached like any other
+                headers = await cls.get_api_headers()
 
             # Short timeout: callers wait for it, and an unreachable cloud
             # must not hang them (the failure is cached for 10 minutes)
@@ -289,7 +457,12 @@ class CloudUtils:
                     headers=headers,
                 )
                 if res.status_code in [401, 403]:
-                    await cls.remove_ynput_cloud_key()
+                    if "Authorization" in headers:
+                        # Get a new access token next time. The refresh
+                        # tells whether the credentials are still valid.
+                        await Redis.delete("global", ACCESS_TOKEN_KEY)
+                    else:
+                        await cls.remove_ynput_cloud_key()
                     raise ForbiddenException(
                         f"Unable to connect to Ynput Cloud [ERR {res.status_code}] "
                         "(not authorized)"
