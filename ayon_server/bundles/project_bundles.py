@@ -7,13 +7,13 @@ from ayon_server.addons.library import AddonLibrary
 from ayon_server.entities import ProjectEntity
 from ayon_server.events.eventstream import EventStream
 from ayon_server.exceptions import BadRequestException
+from ayon_server.helpers.platform_tags import PlatformTag
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
 from ayon_server.models.field_info import get_field_extra, get_inner_type
 from ayon_server.settings.common import BaseSettingsModel
 from ayon_server.settings.set_addon_settings import set_addon_settings
-from ayon_server.types import Platform
 
 
 def get_project_bundle_name(
@@ -146,7 +146,7 @@ async def freeze_project_bundle(
     variant: Literal["production", "staging"] = "production",
     addons: dict[str, str | None] | None = None,
     installer_version: str | None = None,
-    dependency_packages: dict[Platform, str | None] | None = None,
+    dependency_packages: dict[PlatformTag, str | None] | None = None,
 ) -> None:
     """Freeze project bundle
 

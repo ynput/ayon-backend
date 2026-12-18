@@ -14,13 +14,14 @@ from ayon_server.bundles.project_bundles import (
 from ayon_server.entities import ProjectEntity
 from ayon_server.enum import EnumItem
 from ayon_server.exceptions import ForbiddenException, NotFoundException
+from ayon_server.helpers.platform_tags import PlatformTag
 from ayon_server.installer.common import (
     list_dependency_packages,
     list_installer_versions,
 )
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
-from ayon_server.types import OPModel, Platform
+from ayon_server.types import OPModel
 
 from .router import router
 
@@ -102,8 +103,14 @@ class ProjectBundle(OPModel):
     ] = None
 
     dependency_packages: Annotated[
-        dict[Platform, str | None] | None,
-        Field(title="Platform"),
+        dict[PlatformTag, str | None] | None,
+        Field(
+            title="Dependency packages",
+            description=(
+                "Mapping of platform tags ({platform}[-{distro}][-{arch}]) "
+                "to dependency package filenames"
+            ),
+        ),
     ] = None
 
     addon_metadata: Annotated[
@@ -117,8 +124,15 @@ class ProjectBundle(OPModel):
     ]
 
     dependency_package_options: Annotated[
-        dict[Platform, list[str]],
-        Field(title="Dependency Package Options", default_factory=dict),
+        dict[PlatformTag, list[str]],
+        Field(
+            title="Dependency Package Options",
+            description=(
+                "Dependency packages usable for each platform tag. "
+                "Contains plain platforms and tags of existing package variants"
+            ),
+            default_factory=dict,
+        ),
     ]
 
 

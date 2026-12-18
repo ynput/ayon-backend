@@ -3,13 +3,19 @@ from datetime import datetime
 
 from pydantic import ConfigDict, RootModel, field_validator
 
+from ayon_server.helpers.platform_tags import PlatformTag
 from ayon_server.logging import logger
-from ayon_server.types import NAME_REGEX, SEMVER_REGEX, Field, OPModel, Platform
+from ayon_server.types import NAME_REGEX, SEMVER_REGEX, Field, OPModel
 from ayon_server.utils import camelize
 
 
-class DependencyPackagesModel(RootModel[dict[Platform, str | None]]):
-    """Mapping of platforms to dependency package filenames."""
+class DependencyPackagesModel(RootModel[dict[PlatformTag, str | None]]):
+    """Mapping of platform tags to dependency package filenames.
+
+    Platform tag is `{platform}[-{distro}][-{arch}]`. Plain platform names
+    (windows, linux, darwin) are generic fallbacks used by clients without
+    a more specific package (and by older launchers).
+    """
 
     model_config = ConfigDict(
         title="Dependency packages",
@@ -18,13 +24,15 @@ class DependencyPackagesModel(RootModel[dict[Platform, str | None]]):
                 {
                     "windows": "a_windows_package123.zip",
                     "linux": "a_linux_package123.zip",
+                    "linux-rocky9-x86_64": "a_rocky9_package123.zip",
                     "darwin": "a_mac_package123.zip",
+                    "darwin-arm64": "a_mac_arm_package123.zip",
                 }
             ]
         },
     )
 
-    root: dict[Platform, str | None] = Field(default_factory=dict)
+    root: dict[PlatformTag, str | None] = Field(default_factory=dict)
 
 
 class BaseBundleModel(OPModel):
