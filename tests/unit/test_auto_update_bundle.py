@@ -21,7 +21,7 @@ class FakePostgres:
 
     @asynccontextmanager
     async def transaction(self):
-        yield
+        yield self
 
     async def fetchrow(self, query: str, *args: Any) -> dict[str, Any]:
         return {"name": "prod", "addons": self.addons}

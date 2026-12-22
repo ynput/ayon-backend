@@ -378,6 +378,7 @@ class BaseServerAddon:
                     "Target addon not found"
                 )
 
+            has_data = bool(data)  # the converter may modify the data
             try:
                 return await target_addon.convert_settings_overrides(
                     self.version, overrides=data
@@ -385,7 +386,7 @@ class BaseServerAddon:
             except Exception as e:
                 msg = f"Unable to migrate {self} settings to {as_version}"
                 log_traceback(msg)
-                if strict and data:  # nothing is lost without data
+                if strict and has_data:
                     raise AyonException(f"{msg}: {e}") from e
                 return {}
 
@@ -432,6 +433,7 @@ class BaseServerAddon:
                     "Target addon not found"
                 )
 
+            has_data = bool(data)  # the converter may modify the data
             try:
                 kw = {}
                 additional_args = inspect.getfullargspec(
@@ -449,7 +451,7 @@ class BaseServerAddon:
             except Exception as e:
                 msg = f"Unable to migrate {self} settings to {as_version}"
                 log_traceback(msg)
-                if strict and data:  # nothing is lost without data
+                if strict and has_data:
                     raise AyonException(f"{msg}: {e}") from e
                 return {}
 
@@ -495,6 +497,7 @@ class BaseServerAddon:
                     "Target addon not found"
                 )
 
+            has_data = bool(data)  # the converter may modify the data
             try:
                 return await target_addon.convert_settings_overrides(
                     self.version, overrides=data
@@ -502,7 +505,7 @@ class BaseServerAddon:
             except Exception as e:
                 msg = f"Unable to migrate {self} settings to {as_version}"
                 log_traceback(msg)
-                if strict and data:  # nothing is lost without data
+                if strict and has_data:
                     raise AyonException(f"{msg}: {e}") from e
                 return {}
         return data

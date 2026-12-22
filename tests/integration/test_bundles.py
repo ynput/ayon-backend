@@ -201,7 +201,10 @@ def test_failed_conversion_keeps_settings(run) -> None:
             self.version = version
             self.definition = definition
 
-        async def convert_settings_overrides(self, *args: Any, **kwargs: Any) -> Any:
+        async def convert_settings_overrides(
+            self, source_version: str, overrides: dict[str, Any]
+        ) -> Any:
+            overrides.clear()  # converters may modify the data
             raise KeyError("boom")
 
     definition: Any = SimpleNamespace(name=ADDON)
@@ -266,3 +269,57 @@ def test_settings_migration_blocks_project_deletion(
     )
     run(module.migrate_addon_settings(addon, addon))
     assert locked == [True]
+
+
+def test_auto_update_rolls_back_failed_migration(
+    run, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ayon_server.addons import AddonLibrary
+    from maintenance.tasks import auto_update
+
+    good, bad = f"{ADDON}_b", f"{ADDON}_a"  # the failing one goes first
+
+    async def migrate(target_addon: Any, **kwargs: Any) -> list[Any]:
+        await Postgres.execute(
+            """
+            INSERT INTO settings (addon_name, addon_version, variant)
+            VALUES ($1, '1.1.0', 'production')
+            """,
+            target_addon.name,
+        )
+        if target_addon.name == bad:
+            await Postgres.execute("SELECT 1 / 0")
+        return []
+
+    async def noop() -> None:
+        pass
+
+    def addon(name: str, version: str) -> Any:
+        return SimpleNamespace(name=name, version=version)
+
+    library = SimpleNamespace(addon=addon)
+    downloaded = [(good, "1.0.0"), (bad, "1.0.0")]
+    monkeypatch.setattr(AddonLibrary, "getinstance", lambda: library)
+    monkeypatch.setattr(AddonLibrary, "clear_addon_list_cache", noop)
+    monkeypatch.setattr(auto_update, "get_downloaded_addons", lambda: downloaded)
+    monkeypatch.setattr(auto_update, "migrate_addon_settings", migrate)
+
+    async def main() -> None:
+        async with Postgres.transaction():
+            await _insert({good: "1.0.0", bad: "1.0.0"}, is_production=True)
+            await auto_update.update_production_bundle(
+                {(good, "1.1.0"), (bad, "1.1.0")}
+            )
+            row = await Postgres.fetchrow(
+                "SELECT data->'addons' AS addons FROM bundles WHERE is_production"
+            )
+            assert row["addons"] == {good: "1.1.0", bad: "1.0.0"}
+            res = await Postgres.fetch(
+                "SELECT addon_name FROM settings WHERE addon_name = ANY($1)",
+                [good, bad],
+            )
+            assert [r["addon_name"] for r in res] == [good]
+            raise Rollback
+
+    with pytest.raises(Rollback):
+        run(main())

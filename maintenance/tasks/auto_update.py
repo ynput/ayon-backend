@@ -83,7 +83,7 @@ async def update_production_bundle(confirmed: set[tuple[str, str]]) -> None:
     library = AddonLibrary.getinstance()
     downloaded = set(get_downloaded_addons())
     settings_events: list[dict[str, Any]] = []
-    async with Postgres.transaction():
+    async with Postgres.transaction() as conn:
         res = await Postgres.fetchrow(
             """
             SELECT name, data->'addons' AS addons
@@ -114,12 +114,15 @@ async def update_production_bundle(confirmed: set[tuple[str, str]]) -> None:
                     f"Migrating {addon_name} settings from {current} to {addon_version}"
                 )
                 try:
-                    settings_events += await migrate_addon_settings(
-                        source_addon=library.addon(addon_name, current),
-                        target_addon=addon,
-                        source_variant="production",
-                        target_variant="production",
-                    )
+                    # Savepoint: a failure must not keep partially migrated
+                    # settings or abort the update of the other addons
+                    async with conn.transaction():
+                        settings_events += await migrate_addon_settings(
+                            source_addon=library.addon(addon_name, current),
+                            target_addon=addon,
+                            source_variant="production",
+                            target_variant="production",
+                        )
                 except Exception as e:
                     log_traceback(f"Error migrating {addon_name} settings")
                     logger.error(f"Unable to migrate {addon_name} settings: {e}")
