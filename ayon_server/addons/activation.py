@@ -1,10 +1,11 @@
-"""Track production/staging bundle changes and notify addons.
+"""Track bundle changes and notify addons.
 
-Each replica keeps its own snapshot of the variants (production, staging)
-each addon version is used in, and calls `on_bundle_status_change`
-for the addon versions whose variants changed whenever a bundle changes.
+Each replica keeps its own snapshot of the variants (production, staging
+and names of the dev bundles) each addon version is used in, and calls
+`on_bundle_status_change` for the addon versions whose variants changed.
 Hooks therefore run on every replica and must be idempotent.
-Failed hooks are retried on the next bundle change.
+Failed hooks and missed bundle events are handled by the periodic sync
+(see ayon_server/background/addon_activation.py).
 """
 
 import asyncio
@@ -13,15 +14,12 @@ from typing import TYPE_CHECKING
 from ayon_server.addons.library import AddonLibrary
 from ayon_server.events import EventStream
 from ayon_server.exceptions import NotFoundException
-from ayon_server.lib.postgres import Postgres
-from ayon_server.logging import log_traceback
+from ayon_server.logging import log_traceback, logger
 
 if TYPE_CHECKING:
     from ayon_server.events.base import EventModel
 
 AddonKey = tuple[str, str]
-
-VARIANTS = ("production", "staging")
 
 _lock = asyncio.Lock()
 
@@ -31,22 +29,16 @@ _lock = asyncio.Lock()
 # on the next sync regardless of the variants.
 _state: dict[AddonKey, list[str] | None] = {}
 
+# Addon versions whose last hook call failed (to log the traceback just once)
+_failing: set[AddonKey] = set()
+
 
 async def _get_addon_variants() -> dict[AddonKey, list[str]]:
     result: dict[AddonKey, list[str]] = {}
-    query = """
-        SELECT is_production, is_staging, data->'addons' AS addons
-        FROM public.bundles
-        WHERE is_production OR is_staging
-    """
-    addons_by_variant: dict[str, dict[str, str | None]] = {}
-    async for row in Postgres.iterate(query):
-        for variant in VARIANTS:
-            if row[f"is_{variant}"]:
-                addons_by_variant[variant] = row["addons"] or {}
-
-    for variant in VARIANTS:
-        for name, version in addons_by_variant.get(variant, {}).items():
+    active_versions = await AddonLibrary.getinstance().get_active_versions()
+    for name, versions in active_versions.items():
+        # Sorted, as the order of the bundles in the database is not stable
+        for variant, version in sorted(versions.items()):
             if version:
                 result.setdefault((name, version), []).append(variant)
     return result
@@ -60,11 +52,17 @@ async def sync_addon_activation(event: "EventModel | None" = None) -> None:
         current = await _get_addon_variants()
         new_state: dict[AddonKey, list[str] | None] = {}
 
-        for key in sorted(set(current) | set(_state)):
+        def call_order(key: AddonKey) -> tuple[bool, bool, AddonKey]:
+            # Versions of an addon may share resources: the version being
+            # replaced must clean up before the new one (production last) starts
+            variants = current.get(key, [])
+            gained = set(variants) - set(_state.get(key) or [])
+            return bool(gained), "production" in variants, key
+
+        for key in sorted(set(current) | set(_state), key=call_order):
             addon_name, addon_version = key
             variants = current.get(key, [])
-            previous = _state.get(key, [])
-            if previous == variants:
+            if _state.get(key, []) == variants:
                 if variants:
                     new_state[key] = variants
                 continue
@@ -75,15 +73,18 @@ async def sync_addon_activation(event: "EventModel | None" = None) -> None:
                 continue  # client-only, missing or broken addon
 
             try:
-                await addon.on_bundle_status_change(variants)
-            except Exception:
-                log_traceback(
-                    f"Error in {addon_name} {addon_version} on_bundle_status_change"
-                )
-                # Retry on the next bundle change
-                new_state[key] = None
+                await addon.on_bundle_status_change(list(variants))
+            except Exception as e:
+                msg = f"Error in {addon_name} {addon_version} on_bundle_status_change"
+                if key in _failing:
+                    logger.debug(f"{msg}: {e}")
+                else:
+                    log_traceback(msg)
+                    _failing.add(key)
+                new_state[key] = None  # Retry on the next sync
                 continue
 
+            _failing.discard(key)
             if variants:
                 new_state[key] = variants
 
@@ -97,8 +98,9 @@ async def init_addon_activation() -> None:
     """
     global _state
 
-    # Call the hook for every loaded addon version on startup,
-    # including those that are not used in any bundle
+    # Call the hook for every loaded addon version on startup, including
+    # those not used in any bundle: the bundles may have changed while
+    # the server was down, so these may have something to clean up
     _state = {
         (addon_name, addon_version): None
         for addon_name, definition in AddonLibrary.items()

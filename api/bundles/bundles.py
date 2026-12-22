@@ -1,5 +1,4 @@
 import os
-from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from fastapi import Query
@@ -21,7 +20,7 @@ from ayon_server.installer.common import (
     list_installer_versions,
 )
 from ayon_server.lib.postgres import Postgres
-from ayon_server.logging import log_traceback, logger
+from ayon_server.logging import logger
 from ayon_server.types import Field, OPModel, Platform
 from ayon_server.utils import RequestCoalescer
 
@@ -101,18 +100,6 @@ async def list_bundles(
     return await coalesce(_list_bundles, archived)
 
 
-async def _post_commit(message: str, coro: Awaitable[Any]) -> None:
-    """Await a post-commit step, logging its failure instead of raising.
-
-    The change is already committed at this point, so failing the request
-    (or skipping the remaining steps) would only hide it from other replicas.
-    """
-    try:
-        await coro
-    except Exception:
-        log_traceback(message)
-
-
 #
 # Create a new bundle
 #
@@ -122,12 +109,7 @@ async def _create_new_bundle(
     bundle: BundleModel,
     *,
     user: UserEntity | None = None,
-) -> Callable[[], Awaitable[None]]:
-    """Create a new bundle.
-
-    Returns a coroutine function, which must be awaited after the commit.
-    """
-
+):
     assert await Postgres.is_in_transaction(), (
         "_create_new_bundle must be called in a transaction"
     )
@@ -184,30 +166,23 @@ async def _create_new_bundle(
     elif bundle.is_dev:
         stat = " development"
 
-    async def finalize() -> None:
-        if bundle.is_production or bundle.is_staging:
-            await _post_commit(
-                "Unable to clear addon list cache",
-                AddonLibrary.clear_addon_list_cache(),
-            )
+    if bundle.is_production or bundle.is_staging:
+        await Postgres.on_commit(AddonLibrary.clear_addon_list_cache)
 
-        await _post_commit(
-            "Unable to dispatch bundle.created event",
-            EventStream.dispatch(
-                "bundle.created",
-                user=user.name if user else None,
-                description=f"New{stat} bundle '{bundle.name}' created",
-                summary={
-                    "name": bundle.name,
-                    "isProduction": bundle.is_production,
-                    "isStaging": bundle.is_staging,
-                    "isDev": bundle.is_dev,
-                },
-                payload=data,
-            ),
+    await Postgres.on_commit(
+        lambda: EventStream.dispatch(
+            "bundle.created",
+            user=user.name if user else None,
+            description=f"New{stat} bundle '{bundle.name}' created",
+            summary={
+                "name": bundle.name,
+                "isProduction": bundle.is_production,
+                "isStaging": bundle.is_staging,
+                "isDev": bundle.is_dev,
+            },
+            payload=data,
         )
-
-    return finalize
+    )
 
 
 @router.post("/bundles/check")
@@ -258,8 +233,7 @@ async def create_new_bundle(
                 bundle.addons.pop(addon_name)
 
     async with Postgres.transaction():
-        finalize = await _create_new_bundle(bundle, user=user)
-    await finalize()
+        await _create_new_bundle(bundle, user=user)
 
     return EmptyResponse(status_code=201)
 
@@ -269,19 +243,26 @@ async def create_new_bundle(
 #
 
 
-async def _update_bundle(
+@router.patch("/bundles/{bundle_name}", status_code=204)
+async def update_bundle(
     bundle_name: str,
     patch: BundlePatchModel,
-    user: UserEntity,
-    *,
-    force: bool = False,
-) -> Callable[[], Awaitable[None]]:
-    """Update the bundle.
-
-    Returns a coroutine function, which must be awaited after the commit
-    (of the outer transaction if there is one), so other replicas see
-    the committed state when handling bundle.updated event.
-    """
+    user: CurrentUser,
+    build: list[Platform] | None = Query(
+        None,
+        title="Request build",
+        description="Build dependency packages for selected platforms",
+    ),
+    force: bool = Query(
+        False,
+        description=(
+            "Skip compatibility validation and allow client addon changes "
+            "also on non-development bundles"
+        ),
+    ),
+) -> EmptyResponse:
+    if not user.is_admin:
+        raise ForbiddenException("Only admins can patch bundles")
 
     addon_library = AddonLibrary.getinstance()
 
@@ -419,7 +400,7 @@ async def _update_bundle(
         # But when patching a non-dev bundle, only server addons can be patched
 
         # Tuple of addon_name, previous_version, new_version
-        server_bundle_migrations = []
+        server_bundle_migrations: list[tuple[str, str, str]] = []
 
         if patch.addons is not None:
             addons = {**bundle.addons}
@@ -440,7 +421,7 @@ async def _update_bundle(
                         and original_version != new_version
                     ):
                         server_bundle_migrations.append(
-                            (addon_name, addons[addon_name], addon_version)
+                            (addon_name, original_version, new_version)
                         )
 
                 # Clients (the web UI) may send the complete addon list back,
@@ -534,47 +515,38 @@ async def _update_bundle(
             bundle_name,
         )
 
-    async def finalize() -> None:
-        # Server addon settings migration walks all project schemas,
-        # so it runs after the commit to avoid holding the bundle locks.
-        settings_events: list[dict[str, Any]] = []
+        # Migrate settings of the updated server addons.
+        # A failure rolls back the bundle: it would not be migrated later,
+        # because the bundle would already use the new versions.
+
         variants = []
         if bundle.is_production:
             variants.append("production")
         if bundle.is_staging:
             variants.append("staging")
 
+        settings_events: list[dict[str, Any]] = []
         for addon_name, previous_version, new_version in server_bundle_migrations:
-            if not (previous_version and new_version):
-                continue
             for variant in variants:
-                try:
-                    settings_events += await migrate_server_addon_settings(
-                        addon_name,
-                        previous_version,
-                        new_version,
-                        source_variant=variant,
-                        target_variant=variant,
-                    )
-                except Exception:
-                    log_traceback(
-                        f"Unable to migrate {addon_name} {variant} settings "
-                        f"from {previous_version} to {new_version}"
-                    )
+                settings_events += await migrate_server_addon_settings(
+                    addon_name,
+                    previous_version,
+                    new_version,
+                    source_variant=variant,
+                    target_variant=variant,
+                )
+
+        # Other replicas react to the events, so they must see the committed state
 
         if (
             patch.is_production is not None
             or patch.is_staging is not None
             or bundle.addons != original_addons
         ):
-            await _post_commit(
-                "Unable to clear addon list cache",
-                addon_library.clear_addon_list_cache(),
-            )
+            await Postgres.on_commit(addon_library.clear_addon_list_cache)
 
-        await _post_commit(
-            "Unable to dispatch bundle.updated event",
-            EventStream.dispatch(
+        await Postgres.on_commit(
+            lambda: EventStream.dispatch(
                 "bundle.updated",
                 description=patch.get_changes_description(bundle_name),
                 summary={
@@ -587,39 +559,11 @@ async def _update_bundle(
                     "isProject": bundle.is_project,
                 },
                 payload=data,
-            ),
+            )
         )
-        await _post_commit(
-            "Unable to dispatch settings.changed events",
-            dispatch_settings_events(settings_events, user.name),
+        await Postgres.on_commit(
+            lambda: dispatch_settings_events(settings_events, user.name)
         )
-
-    return finalize
-
-
-@router.patch("/bundles/{bundle_name}", status_code=204)
-async def update_bundle(
-    bundle_name: str,
-    patch: BundlePatchModel,
-    user: CurrentUser,
-    build: list[Platform] | None = Query(
-        None,
-        title="Request build",
-        description="Build dependency packages for selected platforms",
-    ),
-    force: bool = Query(
-        False,
-        description=(
-            "Skip compatibility validation and allow client addon changes "
-            "also on non-development bundles"
-        ),
-    ),
-) -> EmptyResponse:
-    if not user.is_admin:
-        raise ForbiddenException("Only admins can patch bundles")
-
-    finalize = await _update_bundle(bundle_name, patch, user, force=force)
-    await finalize()
 
     if build:
         # TODO
@@ -634,29 +578,32 @@ async def update_bundle(
 
 
 async def delete_bundle(bundle_name: str):
-    row = await Postgres.fetchrow(
-        """
-        DELETE FROM bundles WHERE name = $1
-        RETURNING is_production, is_staging, is_dev
-        """,
-        bundle_name,
-    )
-    if row is None:
-        return
+    async with Postgres.transaction():
+        row = await Postgres.fetchrow(
+            """
+            DELETE FROM bundles WHERE name = $1
+            RETURNING is_production, is_staging, is_dev
+            """,
+            bundle_name,
+        )
+        if row is None:
+            return
 
-    if row["is_production"] or row["is_staging"] or row["is_dev"]:
-        await AddonLibrary.clear_addon_list_cache()
+        if row["is_production"] or row["is_staging"] or row["is_dev"]:
+            await Postgres.on_commit(AddonLibrary.clear_addon_list_cache)
 
-    await EventStream.dispatch(
-        "bundle.deleted",
-        description=f"Bundle '{bundle_name}' deleted",
-        summary={
-            "name": bundle_name,
-            "isProduction": row["is_production"],
-            "isStaging": row["is_staging"],
-            "isDev": row["is_dev"],
-        },
-    )
+        await Postgres.on_commit(
+            lambda: EventStream.dispatch(
+                "bundle.deleted",
+                description=f"Bundle '{bundle_name}' deleted",
+                summary={
+                    "name": bundle_name,
+                    "isProduction": row["is_production"],
+                    "isStaging": row["is_staging"],
+                    "isDev": row["is_dev"],
+                },
+            )
+        )
 
 
 @router.delete("/bundles/{bundle_name}", status_code=204)
@@ -717,15 +664,13 @@ async def bundle_actions(
             if not bstat.success:
                 raise BadRequestException(bstat.message())
             await copy_staging_settings(bundle, user)
-            finalize = await _update_bundle(
+            await update_bundle(
                 bundle_name,
                 BundlePatchModel(is_production=True),
                 user,
+                build=None,
                 force=True,  # Already validated above
             )
-        else:
-            raise BadRequestException(f"Unknown action: {action.action}")
-    await finalize()
 
     return EmptyResponse(status_code=204)
 

@@ -38,6 +38,5 @@ DEFAULT_HOOKS: list[tuple[str, HandlerType, bool]] = [
     ("bundle.created", clear_active_versions_cache, True),
     ("bundle.updated", clear_active_versions_cache, True),
     ("bundle.deleted", clear_active_versions_cache, True),
-    ("bundle.status_changed", clear_active_versions_cache, True),
     ("server.attributes_updated", reload_attributes, True),
 ]

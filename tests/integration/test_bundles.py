@@ -1,0 +1,167 @@
+"""Bundle changes are atomic and announced after the commit.
+
+Changes of the production and staging bundles are always rolled back,
+so the bundles in the database are not affected.
+"""
+
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import pytest
+
+from ayon_server.lib.postgres import Postgres
+
+ADMIN: Any = SimpleNamespace(name="admin", is_admin=True)
+NAME = f"test_{uuid4().hex[:8]}"
+ADDON = f"test_addon_{uuid4().hex[:8]}"
+
+
+class Rollback(Exception):
+    pass
+
+
+@pytest.fixture
+def events(run, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """Dispatched events: topic, whether it was sent within a transaction"""
+    from ayon_server.addons import AddonLibrary
+    from ayon_server.events import EventStream
+
+    result: list[tuple[str, bool]] = []
+
+    async def dispatch(topic: str, **kwargs: Any) -> None:
+        result.append((topic, await Postgres.is_in_transaction()))
+
+    async def redis_down() -> None:
+        raise ConnectionError("Redis is not available")
+
+    monkeypatch.setattr(EventStream, "dispatch", dispatch)
+    # Must not prevent sending the events
+    monkeypatch.setattr(AddonLibrary, "clear_addon_list_cache", redis_down)
+    return result
+
+
+async def _insert(addons: dict[str, str], **flags: bool) -> None:
+    for flag in flags:
+        await Postgres.execute(f"UPDATE bundles SET {flag} = FALSE WHERE {flag}")
+    await Postgres.execute(
+        """
+        INSERT INTO bundles (name, data, is_production, is_staging, is_dev)
+        VALUES ($1, $2, $3, $4, $5)
+        """,
+        NAME,
+        {"addons": addons},
+        *(flags.get(f, False) for f in ("is_production", "is_staging", "is_dev")),
+    )
+
+
+def test_events_are_sent_after_commit(run, events) -> None:
+    from api.bundles.bundles import _create_new_bundle, delete_bundle, update_bundle
+    from api.bundles.models import BundleModel, BundlePatchModel
+
+    async def main() -> None:
+        try:
+            async with Postgres.transaction():
+                await _create_new_bundle(BundleModel(name=NAME, is_dev=True))
+                patch = BundlePatchModel(description="Changed")
+                await update_bundle(NAME, patch, ADMIN, build=None, force=True)
+                assert events == []
+        finally:
+            await delete_bundle(NAME)
+        await delete_bundle(NAME)  # does not exist anymore
+
+    run(main())
+    assert events == [
+        ("bundle.created", False),
+        ("bundle.updated", False),
+        ("bundle.deleted", False),
+    ]
+
+
+def test_promote(run, events, monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.bundles import actions, bundles
+    from api.bundles.bundles import BundleActionModel, bundle_actions
+    from ayon_server.exceptions import BadRequestException, ForbiddenException
+
+    settings_query = """
+        SELECT data FROM settings
+        WHERE addon_name = $1 AND variant = 'production'
+    """
+    action = BundleActionModel(action="promote")
+    user: Any = SimpleNamespace(name="user", is_admin=False)
+
+    async def valid(bundle: Any) -> Any:
+        return SimpleNamespace(success=True)
+
+    async def no_projects() -> list[Any]:
+        return []
+
+    # The project list is cached in Redis
+    monkeypatch.setattr(actions, "get_project_list", no_projects)
+
+    async def main() -> None:
+        async with Postgres.transaction():
+            await _insert({ADDON: "1.0.0"}, is_staging=True)
+            await Postgres.execute(
+                """
+                INSERT INTO settings (addon_name, addon_version, variant, data)
+                VALUES ($1, '1.0.0', 'staging', '{"a": 1}'::jsonb)
+                """,
+                ADDON,
+            )
+            with pytest.raises(ForbiddenException):
+                await bundle_actions(NAME, action, user)
+            with pytest.raises(BadRequestException):
+                await bundle_actions(NAME, action, ADMIN)  # addon not installed
+            assert not await Postgres.fetch(settings_query, ADDON)
+
+            monkeypatch.setattr(bundles, "check_bundle", valid)
+
+            await bundle_actions(NAME, action, ADMIN)
+            res = await Postgres.fetch("SELECT name FROM bundles WHERE is_production")
+            assert [r["name"] for r in res] == [NAME]
+            res = await Postgres.fetch(settings_query, ADDON)
+            assert [r["data"] for r in res] == [{"a": 1}]
+            raise Rollback
+
+    with pytest.raises(Rollback):
+        run(main())
+    assert events == []
+
+
+def test_failed_settings_migration_fails_the_update(
+    run, events, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from api.bundles import bundles
+    from api.bundles.models import BundlePatchModel
+    from ayon_server.addons import AddonLibrary
+
+    migrated: list[str] = []
+
+    async def migrate(*args: Any, target_variant: str, **kwargs: Any) -> list[Any]:
+        migrated.append(target_variant)
+        if target_variant == "staging":
+            raise RuntimeError("boom")
+        return []
+
+    monkeypatch.setattr(bundles, "migrate_server_addon_settings", migrate)
+    monkeypatch.setattr(AddonLibrary, "is_broken", lambda *args: True)
+    monkeypatch.setattr(
+        AddonLibrary, "get", lambda *args: SimpleNamespace(addon_type="server")
+    )
+
+    async def main() -> None:
+        async with Postgres.transaction():
+            await _insert({ADDON: "1.0.0"}, is_production=True, is_staging=True)
+            await bundles.update_bundle(
+                NAME,
+                BundlePatchModel(addons={ADDON: "1.1.0"}),
+                ADMIN,
+                build=None,
+                force=True,
+            )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run(main())
+    assert migrated == ["production", "staging"]
+    assert events == []
