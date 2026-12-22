@@ -49,6 +49,8 @@ class AddonLibrary:
         self.restart_requested = False
         # Version directories this process tried to load (they are not retried)
         self.known_dirs: set[str] = set()
+        # Deleted versions that could not be stopped: they run until a restart
+        self.still_running: set[tuple[str, str]] = set()
         addons_dir = self.get_addons_dir()
         if addons_dir is None:
             logger.error(f"Addons directory does not exist: {addons_dir}")
@@ -120,6 +122,39 @@ class AddonLibrary:
         instance.broken_addons.pop((addon_name, addon.version), None)
         cls.clear_active_versions_cache()
         return addon
+
+    @classmethod
+    def unload_removed_versions(cls) -> list[BaseServerAddon]:
+        """Unload the versions whose directory was deleted, return them.
+
+        An addon left without versions is forgotten. Broken records of
+        deleted versions are dropped too. What the versions run (routes,
+        event handlers, background work) is stopped by the caller
+        (lifespan.unload_removed_addon_versions), which also forgets the
+        directory of a version it stopped completely (known_dirs), so it
+        can be installed again without a restart.
+        """
+        instance = cls.getinstance()
+        removed: list[BaseServerAddon] = []
+        for addon_name, definition in list(instance.data.items()):
+            for version, addon in list(definition.versions.items()):
+                if os.path.isdir(addon.addon_dir):
+                    continue
+                logger.debug(f"Unloading deleted addon {addon_name} {version}")
+                definition.unload_version(version)
+                removed.append(addon)
+            # all versions may have failed setup while the addon stays on disk
+            if not definition.versions and not os.path.isdir(definition.addon_dir):
+                instance.data.pop(addon_name, None)
+
+        addons_dir = instance.get_addons_dir() or ""
+        for addon_name, version in list(instance.broken_addons):
+            if not os.path.isdir(os.path.join(addons_dir, addon_name, version)):
+                instance.broken_addons.pop((addon_name, version), None)
+
+        if removed:
+            cls.clear_active_versions_cache()
+        return removed
 
     def log_deprecations(self) -> None:
         """Log a summary of deprecated features used by the addons."""
