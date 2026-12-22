@@ -17,9 +17,57 @@ from ayon_server.models.field_info import format_validation_errors
 from ayon_server.settings.overrides import extract_overrides, list_overrides
 from ayon_server.settings.postprocess import postprocess_settings_schema
 from ayon_server.settings.set_addon_settings import set_addon_settings
+from ayon_server.types import PROJECT_NAME_REGEX, Field, OPModel
 
-from .common import ModifyOverridesRequestModel, pin_override, remove_override
+from .common import (
+    ModifyOverridesRequestModel,
+    get_settings_source_addon,
+    pin_override,
+    remove_override,
+)
 from .router import router
+
+
+class SettingsVersionsResponseModel(OPModel):
+    versions: list[str] = Field(
+        default_factory=list,
+        title="Versions",
+        description="Addon versions with stored settings, installed or not",
+    )
+
+
+@router.get("/{addon_name}/settingsVersions")
+async def get_addon_settings_versions(
+    addon_name: str,
+    user: CurrentUser,
+    project_name: str | None = Query(None, pattern=PROJECT_NAME_REGEX),
+) -> SettingsVersionsResponseModel:
+    """Return the versions of the addon that have stored overrides.
+
+    This includes versions whose package is no longer installed,
+    so their settings can still be copied to an installed version.
+    """
+
+    if not user.is_manager:
+        raise ForbiddenException
+
+    query = """
+        SELECT DISTINCT addon_version FROM public.settings
+        WHERE addon_name = $1
+    """
+    if project_name:
+        query += f"""
+            UNION
+            SELECT DISTINCT addon_version FROM project_{project_name}.settings
+            WHERE addon_name = $1
+        """
+    try:
+        rows = await Postgres.fetch(query, addon_name)
+    except Postgres.UndefinedTableError:
+        raise NotFoundException(f"Project {project_name} does not exist") from None
+
+    versions = [row["addon_version"] for row in rows]
+    return SettingsVersionsResponseModel(versions=versions)
 
 
 @router.get("/{addon_name}/{addon_version}/schema")
@@ -59,10 +107,13 @@ async def get_addon_studio_settings(
     variant: str = Query("production"),
     as_version: str | None = Query(None, alias="as"),
 ) -> dict[str, Any]:
-    """Return the settings (including studio overrides) of the given addon."""
+    """Return the settings (including studio overrides) of the given addon.
 
-    if (addon := AddonLibrary.addon(addon_name, addon_version)) is None:
-        raise NotFoundException(f"Addon {addon_name} {addon_version} not found")
+    With `as`, stored settings of a version that is no longer installed
+    can be read too, converted to the installed `as` version.
+    """
+
+    addon = get_settings_source_addon(addon_name, addon_version, as_version)
 
     settings = await addon.get_studio_settings(variant=variant, as_version=as_version)
     if not settings:
@@ -127,7 +178,7 @@ async def get_addon_studio_overrides(
     if not user.is_manager:
         raise ForbiddenException
 
-    addon = AddonLibrary.addon(addon_name, addon_version)
+    addon = get_settings_source_addon(addon_name, addon_version, as_version)
     settings = await addon.get_studio_settings(variant=variant, as_version=as_version)
     if settings is None:
         return {}

@@ -1,11 +1,41 @@
+import copy
 from typing import Any, Literal
 
-from ayon_server.addons import AddonLibrary
+from ayon_server.addons import AddonLibrary, BaseServerAddon
 from ayon_server.exceptions import NotFoundException
 from ayon_server.settings import BaseSettingsModel
 from ayon_server.settings.set_addon_settings import set_addon_settings
 from ayon_server.types import Field, OPModel
 from ayon_server.utils import dict_remove_path
+
+
+def get_settings_source_addon(
+    addon_name: str,
+    addon_version: str,
+    as_version: str | None = None,
+) -> BaseServerAddon:
+    """Return the addon to read stored settings of `addon_version` from.
+
+    When `addon_version` is installed, that addon is returned. When it is
+    not installed (its package was removed, but its settings are still in
+    the database), the settings can still be read as an installed
+    `as_version`: defaults and the override conversion then come from the
+    target addon, and the source version only selects the stored rows.
+    For that case a shallow copy of the target addon is returned, with its
+    version set to `addon_version`. It is only used for reading.
+    """
+
+    if (addon := AddonLibrary.addon(addon_name, addon_version)) is not None:
+        return addon
+
+    if as_version and as_version != addon_version:
+        target_addon = AddonLibrary.addon(addon_name, as_version)
+        if target_addon is not None:
+            source_addon = copy.copy(target_addon)
+            source_addon.version = addon_version
+            return source_addon
+
+    raise NotFoundException(f"Addon {addon_name} {addon_version} not found")
 
 
 class ModifyOverridesRequestModel(OPModel):
