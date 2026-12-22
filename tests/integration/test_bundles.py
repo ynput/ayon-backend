@@ -165,3 +165,26 @@ def test_failed_settings_migration_fails_the_update(
         run(main())
     assert migrated == ["production", "staging"]
     assert events == []
+
+
+def test_archived_dev_bundle_is_not_active(run) -> None:
+    from ayon_server.addons import AddonLibrary
+
+    library = AddonLibrary.__new__(AddonLibrary)
+    library.data = {ADDON: SimpleNamespace()}  # type: ignore[dict-item]
+
+    async def main() -> None:
+        async with Postgres.transaction():
+            await _insert({ADDON: "1.0.0"}, is_dev=True)
+            versions = await library.get_active_versions()
+            assert versions[ADDON][NAME] == "1.0.0"
+
+            await Postgres.execute(
+                "UPDATE bundles SET is_archived = TRUE WHERE name = $1", NAME
+            )
+            versions = await library.get_active_versions()
+            assert NAME not in versions[ADDON]
+            raise Rollback
+
+    with pytest.raises(Rollback):
+        run(main())
