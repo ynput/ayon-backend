@@ -37,19 +37,34 @@ from ayon_server.utils.strings import camelize
 
 if TYPE_CHECKING:
     from ayon_server.api.clientinfo import ClientInfo
-    from ayon_server.auth.session import SessionModel
+    from ayon_server.auth.session import DelegatedAccess, SessionModel
     from ayon_server.entities.project import ProjectEntity
+
+
+# Never returned to anyone, and not seen by an application acting
+# as the user: they allow logging in as the user
+SECRET_USER_DATA_KEYS = (
+    "password",
+    "apiKey",
+    "apiKeys",
+    "passwordResetRequest",
+    "supportToken",
+    "inviteRequest",
+)
 
 
 class SessionInfo:
     is_api_key: bool = False
     token: str
     client_info: Optional["ClientInfo"] = None
+    delegated: Optional["DelegatedAccess"] = None
 
     def __init__(self, session: "SessionModel") -> None:
         self.is_api_key = session.is_api_key
         self.client_info = session.client_info
         self.token = session.token
+        # Set when an application acts as the user, instead of the user
+        self.delegated = session.delegated
 
     def __repr__(self) -> str:
         return f"SessionInfo(is_api_key={self.is_api_key})"
@@ -74,7 +89,10 @@ async def validate_access_groups(user_data: dict[str, Any]) -> None:
 
     res = await Postgres.fetch("SELECT name FROM public.access_groups")
     existing_access_groups = {row["name"] for row in res}
-    existing_projects = {p.name for p in await get_project_list(with_skeleton=True)}
+    # Read from the table: a project created in this transaction (deploy)
+    # is not in the cached project list until the commit
+    res = await Postgres.fetch("SELECT name FROM public.projects")
+    existing_projects = {row["name"] for row in res}
 
     # clean up non-existing groups and projects
 
@@ -128,7 +146,7 @@ class UserEntity(TopLevelEntity[UserModel]):
     # project_name[access_type]: [path1, path2, ...]
     path_access_cache: dict[str, dict[AccessType, list[str]]] | None = None
     save_hooks: list[Callable[["UserEntity"], Awaitable[None]]] = []
-    _teams: set[str] | None = None
+    _teams: dict[str, set[str]] | None = None
 
     _original_email: str | None = None
     _original_avatar_url: str | None = None
@@ -312,10 +330,17 @@ class UserEntity(TopLevelEntity[UserModel]):
         projects = await get_project_list()
         async with Postgres.acquire(force_new=True):
             for project in projects:
+                # The search rows are marked outdated (assignees are indexed)
                 query = f"""
-                    UPDATE project_{project.name}.tasks SET
-                    assignees = array_remove(assignees, '{self.name}')
-                    WHERE '{self.name}' = any(assignees)
+                    WITH unassigned AS (
+                        UPDATE project_{project.name}.tasks SET
+                        assignees = array_remove(assignees, '{self.name}')
+                        WHERE '{self.name}' = any(assignees)
+                        RETURNING id
+                    )
+                    UPDATE project_{project.name}.entity_search
+                    SET updated_at = NULL
+                    WHERE entity_id IN (SELECT id FROM unassigned)
                 """
                 try:
                     await Postgres.execute(query)
@@ -523,9 +548,25 @@ class UserEntity(TopLevelEntity[UserModel]):
         """Get UI exposure level for the user."""
         return await self.parse_exposure_level(self)
 
+    def as_user(self, user: "UserEntity") -> UserModel:
+        """Return the user record as the given user may see it."""
+        if user.name != self.name and not user.is_manager:
+            # Non-managers can only see basic info about other users
+            return UserModel(
+                name=self.name,
+                attrib={"fullName": self.attrib.fullName},
+                active=self.active,
+                created_at=self.created_at,
+                updated_at=self.updated_at,
+            )
+        data = {k: v for k, v in self.data.items() if k not in SECRET_USER_DATA_KEYS}
+        return self._payload.model_copy(update={"data": data})
+
     def get_teams(self, project: "ProjectEntity") -> set[str]:
         """Get teams the user is part of in a given project."""
         if self._teams is None:
+            self._teams = {}
+        if project.name not in self._teams:
             result = set()
             teams = project.data.get("teams", [])
             for team in teams:
@@ -534,8 +575,8 @@ class UserEntity(TopLevelEntity[UserModel]):
                     if member.get("name") == self.name:
                         result.add(team["name"])
                         break
-            self._teams = result
-        return self._teams
+            self._teams[project.name] = result
+        return self._teams[project.name]
 
     def get_guest_access(self, **kwargs: Any) -> dict[str, Any] | None:
         """Get guest access for the user."""

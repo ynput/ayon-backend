@@ -27,12 +27,19 @@ from ayon_server.entities.project_aux_tables import (
     link_types_update,
 )
 from ayon_server.exceptions import NotFoundException, ServiceUnavailableException
+from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
 from ayon_server.helpers.inherited_attributes import rebuild_inherited_attributes
-from ayon_server.helpers.project_list import build_project_list
+from ayon_server.helpers.project_list import PROJECT_SCHEMAS_LOCK, build_project_list
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
-from ayon_server.utils import RequestCoalescer, SQLTool, get_nickname
+from ayon_server.utils import (
+    RequestCoalescer,
+    SQLTool,
+    get_nickname,
+    json_dumps,
+    json_loads,
+)
 
 if TYPE_CHECKING:
     from .project_skeleton import ProjectSkeletonEntity
@@ -48,6 +55,13 @@ NOT_STORED_FIELDS = [
     "tags",
     "skeleton",
 ]
+
+
+async def clear_project_caches(project_name: str) -> None:
+    """Drop the cached project and its anatomy."""
+    # project-data first: the anatomy is rebuilt from it
+    await Redis.delete("project-data", project_name)
+    await Redis.delete("project-anatomy", project_name)
 
 
 async def ensure_required_project_link_types(
@@ -146,7 +160,7 @@ async def ensure_required_project_link_types(
     if added:
         # invalidate the separate anatomy cache (helpers.anatomy.get_project_anatomy)
         # so it doesn't keep serving the stale link types until its own TTL expires
-        await Redis.delete("project-anatomy", project_name)
+        await Postgres.on_commit(lambda: Redis.delete("project-anatomy", project_name))
 
     return added
 
@@ -162,6 +176,8 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
     )
     # Set per instance by _load(), used by _save() to detect attrib changes
     original_attributes: dict[str, Any] | None = None
+    # Set by _save() when folders changed in a way the cached folder list shows
+    folder_cache_stale: bool = False
 
     #
     # Load
@@ -334,10 +350,10 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         await ensure_required_project_link_types(project_name, link_types)
 
         if for_update:
-            # we're inside the caller's transaction, which may still roll back
-            # (including the backfill above) - don't publish uncommitted data,
-            # just drop the cache and let the next regular load repopulate it
-            await Redis.delete("project-data", project_name)
+            # Inside the caller's transaction, which may still roll back
+            # (including the backfill above): don't cache uncommitted data,
+            # drop the cache after the commit so the next load repopulates it
+            await Postgres.on_commit(lambda: Redis.delete("project-data", project_name))
         else:
             await Redis.set_json("project-data", project_name, payload, ttl=3600)
         project = cls.from_record(payload=payload)
@@ -354,12 +370,22 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
 
     async def commit(self):
         """Post-update commit."""
-        await Redis.delete("project-anatomy", self.name)
-        await Redis.delete("project-data", self.name)
-        await self.refresh_views()
+        project_name = self.name
+
+        # The caller may hold a transaction that save() only joined. Caches are
+        # dropped after it commits: dropped earlier, a concurrent read would
+        # fill them again with the data from before the transaction
+        await Postgres.on_commit(lambda: clear_project_caches(project_name))
+        if self.folder_cache_stale:
+            await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
+            self.folder_cache_stale = False
+        # Also after the commit: the project list must not show a project
+        # (or its name, label...) from a transaction that is rolled back
+        await Postgres.on_commit(self.refresh_views)
 
     async def save(self, *args, **kwargs) -> bool:
         """Save the project to the database."""
+        self.folder_cache_stale = False
         # commit() must not run inside a failed transaction: it would hit
         # InFailedSQLTransactionError and mask the original exception.
         try:
@@ -373,6 +399,9 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
                     pass
             raise
         await self.commit()
+        self.original_attributes = json_loads(
+            json_dumps(self.attrib.dict(exclude_none=True))
+        )
         return result
 
     async def _save(self) -> bool:
@@ -393,8 +422,10 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
                 )
             )
 
-            if self.original_attributes != fields["attrib"]:
+            # Compare in JSON form, as loaded from the DB (dates are strings there)
+            if self.original_attributes != json_loads(json_dumps(fields["attrib"])):
                 await rebuild_inherited_attributes(self.name, fields["attrib"])
+                self.folder_cache_stale = True
 
         else:
             # Create a project record. The project stores the attribute
@@ -419,9 +450,11 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         #
         # Save aux tables
         #
-        await aux_table_update(project_name, "folder_types", self.folder_types)
+        if await aux_table_update(project_name, "folder_types", self.folder_types):
+            self.folder_cache_stale = True
         await aux_table_update(project_name, "task_types", self.task_types)
-        await aux_table_update(project_name, "statuses", self.statuses)
+        if await aux_table_update(project_name, "statuses", self.statuses):
+            self.folder_cache_stale = True
         await aux_table_update(project_name, "tags", self.tags)
         await link_types_update(project_name, "link_types", self.link_types)
         return True
@@ -435,17 +468,20 @@ class ProjectEntity(TopLevelEntity[ProjectModel]):
         if not self.name:
             raise KeyError("Unable to delete project. Not loaded")
 
+        project_name = self.name
         async with Postgres.transaction():
-            try:
-                await Postgres.execute(f"DROP SCHEMA project_{self.name} CASCADE")
-                await Postgres.execute(
-                    "DELETE FROM public.projects WHERE name = $1", self.name
-                )
-            finally:
-                await Redis.delete("global", "project-list")
-                await Redis.delete("project-anatomy", self.name)
-                await Redis.delete("project-data", self.name)
-                await Redis.delete("project-folders", self.name)
+            await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK)
+            if not self.skeleton:
+                await Postgres.execute(f"DROP SCHEMA project_{project_name} CASCADE")
+            await Postgres.execute(
+                "DELETE FROM public.projects WHERE name = $1", project_name
+            )
+            # After the commit: dropped inside the transaction, a concurrent
+            # read would cache the deleted project again, and a rebuild
+            # of the folder or project list would still see the project
+            await Postgres.on_commit(lambda: clear_project_caches(project_name))
+            await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
+            await Postgres.on_commit(build_project_list)
         return True
 
     def as_user(self, user):

@@ -115,15 +115,18 @@ async def migrate_settings(
                 )
                 continue
 
-            # perform migration of addon settings
+            # perform migration of addon settings.
+            # Collect events of all addons: listeners of settings.changed
+            # (e.g. the simple actions cache) must hear about every addon.
 
-            events += await migrate_addon_settings(
+            addon_events = await migrate_addon_settings(
                 source_addon,
                 target_addon,
                 source_variant,
                 target_variant,
                 with_projects,
             )
+            events.extend(addon_events)
 
     if events:
         create_background_task(dispatch_settings_events(events, user_name))
@@ -133,8 +136,11 @@ async def migrate_server_addon_settings(
     addon_name: str,
     source_version: str,
     target_version: str,
+    *,
+    source_variant: str = "production",
+    target_variant: str = "production",
 ) -> list[dict[str, Any]]:
-    """Migrate production settings of a server addon to a new version.
+    """Migrate settings of a server addon to a new version.
 
     Returns settings.changed events, which the caller should dispatch
     using dispatch_settings_events.
@@ -148,13 +154,15 @@ async def migrate_server_addon_settings(
 
     logger.info(
         f"Migrating server addon settings for {addon_name} "
-        f"from {source_version} to {target_version}"
+        f"from {source_version} ({source_variant}) "
+        f"to {target_version} ({target_variant})"
     )
 
     return await migrate_addon_settings(
         source_addon,
         target_addon,
-        source_variant="production",
-        target_variant="production",
+        source_variant=source_variant,
+        target_variant=target_variant,
         with_projects=True,
+        with_site_settings=target_variant == "production",
     )

@@ -1,3 +1,4 @@
+import asyncio
 import inspect
 import os
 
@@ -323,7 +324,8 @@ class BaseServerAddon:
         if toml is None:
             return {"error": "Toml is not installed (but pyproject exists)"}
         try:
-            return toml.load(open(pyproject_path))
+            # pure-python parser: keep it off the event loop
+            return await asyncio.to_thread(toml.load, pyproject_path)
         except Exception:
             raise AyonException("Unable to parse pyproject.toml") from None
 
@@ -601,6 +603,10 @@ class BaseServerAddon:
         if settings_cache and settings_cache.site is not None:
             data = settings_cache.site or {}
 
+        elif settings_cache and settings_cache.site_loaded:
+            # Preloaded, and no site settings found
+            return None
+
         else:
             query = """
                 SELECT data FROM public.site_settings
@@ -616,7 +622,7 @@ class BaseServerAddon:
                 return None
             data = row["data"]
 
-        return site_settings_model(**data).model_dump()
+        return site_settings_model(**data).model_dump(exclude_none=True)
 
     async def on_settings_changed(
         self,

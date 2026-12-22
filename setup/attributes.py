@@ -27,16 +27,10 @@ DEFAULT_ATTRIBUTES: dict[str, dict[str, Any]] = {
         "default": "normal",
         "enum": [
             {
-                "value": "urgent",
-                "label": "Urgent",
-                "color": "#FF8585",
-                "icon": "keyboard_double_arrow_up",
-            },
-            {
-                "value": "high",
-                "label": "High",
-                "color": "#FFAD66",
-                "icon": "keyboard_arrow_up",
+                "value": "low",
+                "label": "Low",
+                "color": "#9FA7B1",
+                "icon": "keyboard_arrow_down",
             },
             {
                 "value": "normal",
@@ -45,10 +39,16 @@ DEFAULT_ATTRIBUTES: dict[str, dict[str, Any]] = {
                 "icon": "check_indeterminate_small",
             },
             {
-                "value": "low",
-                "label": "Low",
-                "color": "#9FA7B1",
-                "icon": "keyboard_arrow_down",
+                "value": "high",
+                "label": "High",
+                "color": "#FFAD66",
+                "icon": "keyboard_arrow_up",
+            },
+            {
+                "value": "urgent",
+                "label": "Urgent",
+                "color": "#FF8585",
+                "icon": "keyboard_double_arrow_up",
             },
         ],
     },
@@ -284,6 +284,10 @@ def default_attribute_rows() -> list[dict[str, Any]]:
         data = {
             "type": tdata["type"],
             "title": tdata.get("title", name.capitalize()),
+            # Built-in attributes are inherited unless specified otherwise.
+            # Stored explicitly, as attributes saved using the API
+            # (AttributeData model) are not inherited by default.
+            "inherit": tdata.get("inherit", True),
         }
 
         if enum := tdata.get("enum"):
@@ -296,7 +300,6 @@ def default_attribute_rows() -> list[dict[str, Any]]:
             "description",
             "gt",
             "lt",
-            "inherit",
             "enum",
             "widget",
             "widget_settings",

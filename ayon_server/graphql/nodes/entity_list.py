@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 import strawberry
+from strawberry.scalars import JSON
 
 from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.activities.guest_access import get_guest_activity_category
@@ -12,8 +13,9 @@ from ayon_server.exceptions import AyonException, ForbiddenException
 from ayon_server.graphql.nodes.common import BaseNode
 from ayon_server.graphql.resolvers.common import argdesc
 from ayon_server.graphql.resolvers.field_stats import MetricTargetInput
+from ayon_server.graphql.resolvers.pagination import encode_row_cursor
 from ayon_server.graphql.types import BaseConnection, BaseEdge, ColumnStats, Info
-from ayon_server.graphql.utils import process_attrib_data
+from ayon_server.graphql.utils import attrib_to_json, process_attrib_data
 from ayon_server.helpers.entity_access import EntityAccessHelper
 from ayon_server.logging import logger
 from ayon_server.utils import json_dumps
@@ -32,7 +34,6 @@ class EntityListItemEdge(BaseEdge):
     entity_id: str = strawberry.field()
     position: int = strawberry.field(default=0)
 
-    attrib: str = strawberry.field(default="{}")
     folder_path: str = strawberry.field(default="")
 
     tags: list[str] = strawberry.field(default_factory=list)
@@ -48,18 +49,22 @@ class EntityListItemEdge(BaseEdge):
     _forbidden: bool = strawberry.field(default=False)
     _data: strawberry.Private[dict[str, Any]]
     _attrib: strawberry.Private[dict[str, Any]]  # actual attrib data
+    _list_attributes: strawberry.Private[dict[str, str]]  # list attribute types
     _user: strawberry.Private[UserEntity]
+    _processed_attrib: strawberry.Private[dict[str, Any] | None] = None
 
-    @strawberry.field()
-    def all_attrib(self, info: Info) -> str:
-        """All attributes field is a JSON string."""
-        if (entity := self._entity) is None:
-            return "{}"
+    def _entity_values(self, with_item_values: bool) -> dict[str, Any]:
+        """Attributes of the listed entity, with the item's values over them or not."""
+        if (entity := self._entity) is None or self._forbidden:
+            return {}
 
-        list_attributes = info.context.get("list_attributes") or {}
-        # Attributes of the list item override the entity's own ones.
+        item = (self._attrib or {}) if with_item_values else {}
+        item = {k: v for k, v in item.items() if v is not None}
+        list_attributes = self._list_attributes if with_item_values else {}
+        # Attributes of the list item override the entity's own ones
+        # (empty values don't, the entity's value is used).
         # List attributes (list_attributes) are not entity attributes.
-        own = {**(getattr(entity, "_attrib", None) or {}), **(self._attrib or {})}
+        own = {**(getattr(entity, "_attrib", None) or {}), **item}
         resolved = resolve_attrib(
             self.entity_type,
             {k: v for k, v in own.items() if k not in list_attributes},
@@ -70,20 +75,48 @@ class EntityListItemEdge(BaseEdge):
             **resolved.values,
             **{k: v for k, v in own.items() if k in list_attributes},
         }
-        return json_dumps(
-            process_attrib_data(
-                values,
-                user=self._user,
-                project_name=self.project_name,
-                list_attribute_config=list_attributes,
-            )
+        return process_attrib_data(
+            values,
+            user=self._user,
+            project_name=self.project_name,
+            list_attribute_config=list_attributes,
         )
 
+    def processed_attrib(self) -> dict[str, Any]:
+        if self._processed_attrib is None:
+            self._processed_attrib = self._entity_values(with_item_values=True)
+        return self._processed_attrib
+
     @strawberry.field()
-    def own_attrib(self, info: Info) -> list[str]:
-        """Own attributes field is a JSON string."""
-        configured_keys = info.context.get("list_attributes") or {}
-        return [key for key in self._attrib.keys() if key in configured_keys]
+    def attrib(self) -> JSON:
+        """Attributes of the entity with the list item's values over them."""
+        return JSON(attrib_to_json(self.entity_type, self.processed_attrib()))
+
+    @strawberry.field()
+    def all_attrib(self) -> str:
+        """Legacy: attrib as a JSON string."""
+        return json_dumps(self.processed_attrib())
+
+    @strawberry.field()
+    def own_attrib(self) -> list[str]:
+        """Names of the attributes set on the list item itself.
+
+        The list's own attributes and the entity's attributes the list overrides.
+        Only the ones returned in `attrib`: not the empty values, attributes
+        no longer configured or defined, or ones the user can't read.
+        """
+        values = self.processed_attrib()
+        return [
+            key
+            for key, value in (self._attrib or {}).items()
+            if value is not None and key in values
+        ]
+
+    @strawberry.field()
+    def entity_attrib(self) -> JSON:
+        """Attributes of the entity, without the list item's values."""
+        values = self._entity_values(with_item_values=False)
+        return JSON(attrib_to_json(self.entity_type, values))
 
     @strawberry.field()
     def data(self) -> str:
@@ -138,10 +171,14 @@ class EntityListItemEdge(BaseEdge):
 
         folder_path = record.get("folder_path", "")
         node_access_forbidden = False
+        cursor = record["cursor"]
         if access_checker := (context or {}).get("access_checker"):
             if folder_path and not access_checker[folder_path]:
                 logger.trace(f"Access denied for {folder_path}")
                 node_access_forbidden = True
+                # Its sort values would leak the hidden entity's data:
+                # the cursor refers to the item by ID instead
+                cursor = encode_row_cursor(record["id"])
 
         return cls(
             project_name=project_name,
@@ -155,9 +192,12 @@ class EntityListItemEdge(BaseEdge):
             updated_by=record["updated_by"],
             created_at=record["created_at"],
             updated_at=record["updated_at"],
-            cursor=record["cursor"],
+            cursor=cursor,
             _data=record["data"],
             _attrib=record["attrib"],
+            _list_attributes=context.get("list_attributes", {}).get(
+                record["entity_list_id"], {}
+            ),
             _entity=entity,
             _forbidden=node_access_forbidden,
             _user=context["user"],
@@ -231,6 +271,14 @@ class EntityListNode:
         accessible_only: bool = False,
         filter: str | None = None,
         search: Annotated[str | None, argdesc("Fuzzy text search filter")] = None,
+        featured_only: Annotated[
+            list[str] | None,
+            argdesc(
+                "Version lists only. Keep the items that are the featured version "
+                "of their product, based on the order of flags, that can be "
+                "'hero', 'latestDone' and 'latest'. Same as featuredOnly of versions."
+            ),
+        ] = None,
         calculate_statistics: Annotated[
             bool, argdesc("Whether to calculate column statistics")
         ] = False,
@@ -255,6 +303,7 @@ class EntityListNode:
             sort_by=sort_by,
             filter=filter,
             search=search,
+            featured_only=featured_only,
             accessible_only=accessible_only,
             calculate_statistics=calculate_statistics,
             calculate_specific_statistics=calculate_specific_statistics,
@@ -285,12 +334,17 @@ async def get_activity_categories(
     project: ProjectEntity,
     user: UserEntity,
     record: dict[str, Any],
+    context: dict[str, Any],
 ) -> list[str]:
-    writable_categories = await ActivityCategories.get_accessible_categories(
-        user,
-        project=project,
-        level=EntityAccessHelper.UPDATE,
-    )
+    # The same for every list of the project: once per request
+    writable = context.setdefault("writable_activity_categories", {})
+    if project.name not in writable:
+        writable[project.name] = await ActivityCategories.get_accessible_categories(
+            user,
+            project=project,
+            level=EntityAccessHelper.UPDATE,
+        )
+    writable_categories = writable[project.name]
 
     if user.is_guest:
         # Guests comment in the category set for them on the list
@@ -342,7 +396,9 @@ async def entity_list_from_record(
                 default_open=True,
             )
 
-            activity_categories = await get_activity_categories(project, user, record)
+            activity_categories = await get_activity_categories(
+                project, user, record, context
+            )
 
     else:
         activity_categories = []

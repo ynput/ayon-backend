@@ -1,7 +1,6 @@
 from typing import Any
 from urllib.parse import urlparse
 
-import aiocache
 from attributes.attributes import list_attributes  # type: ignore
 from fastapi import Query, Request
 
@@ -13,6 +12,7 @@ from ayon_server.config.serverconfig import get_server_config
 from ayon_server.entities.models.user import UserModel
 from ayon_server.helpers.cloud import CloudUtils
 from ayon_server.helpers.email import is_mailing_enabled
+from ayon_server.helpers.server_url import remember_server_url
 from ayon_server.info import ReleaseInfo, get_release_info, get_uptime, get_version
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
@@ -112,7 +112,7 @@ class InfoResponseModel(OPModel):
 # Get all SSO options from the active addons
 
 
-@aiocache.cached(ttl=10)
+# Not cached: options may contain a per-browser login state
 async def get_sso_options(request: Request) -> list[SSOOption]:
     referer = request.headers.get("referer")
     if referer:
@@ -319,6 +319,7 @@ async def get_site_info(
         if current_user.is_admin and not current_user.is_service:
             if not await is_onboarding_finished():
                 additional_info["onboarding"] = True
+            await remember_server_url(request)
 
     if full:
         customization = server_config.customization
@@ -359,7 +360,7 @@ async def get_site_info(
 
     user_payload = None
     if current_user:
-        user_payload = current_user.payload
+        user_payload = current_user.as_user(current_user)
         if not current_user.is_service:
             user_payload.ui_exposure_level = await current_user.get_ui_exposure_level()
 

@@ -15,7 +15,9 @@ from .router import router
 
 manager_permissions = Permissions(
     studio=StudioManagementPermissions(create_projects=True, list_all_users=True),
-    project=ProjectManagementPermissions(anatomy=2, access=2, settings=2),
+    project=ProjectManagementPermissions(
+        anatomy=2, access=2, settings=2, force_delete=True
+    ),
     # we use defaults for folder access and so on
 )
 

@@ -1,5 +1,3 @@
-import functools
-
 from fastapi import APIRouter, Query, Request, Response
 
 from ayon_server.api.dependencies import (
@@ -8,6 +6,8 @@ from ayon_server.api.dependencies import (
     CurrentUser,
     FolderID,
     NoTraces,
+    PathEntityID,
+    PathProjectLevelEntityType,
     ProjectName,
     TaskID,
     ThumbnailContentType,
@@ -17,13 +17,18 @@ from ayon_server.api.dependencies import (
 )
 from ayon_server.entities.folder import FolderEntity
 from ayon_server.entities.task import TaskEntity
+from ayon_server.entities.user import UserEntity
 from ayon_server.entities.version import VersionEntity
 from ayon_server.entities.workfile import WorkfileEntity
 from ayon_server.exceptions import (
+    BadRequestException,
     ForbiddenException,
     NotFoundException,
 )
 from ayon_server.files import Storages
+from ayon_server.helpers.filmstrip import FilmstripModel, get_entity_filmstrip
+from ayon_server.helpers.get_entity_class import get_entity_class
+from ayon_server.helpers.preview import get_file_still
 from ayon_server.helpers.project_list import get_project_info
 from ayon_server.helpers.thumbnails import (
     PlaceholderOption,
@@ -53,17 +58,63 @@ async def body_from_request(request: Request) -> bytes:
     return result
 
 
-@functools.cache
 def get_fake_thumbnail_response() -> Response:
     """Generate a "fake thumbnail" response.
 
     This function creates a FastAPI Response object containing an
     1x1 transparent png and appropriate headers.
+    Not cached: middlewares modify responses (e.g. cookies), which would
+    then leak to every later request.
     """
     response = Response(status_code=203, content=get_fake_thumbnail())
     response.headers["Content-Type"] = "image/png"
     response.headers["Cache-Control"] = "max-age=3600"
     return response
+
+
+# Entity filmstrips are resolved from the latest reviewable,
+# which may change without changing the entity thumbnail hash
+FILMSTRIP_CACHE_CONTROL = "private, max-age=300"
+
+
+async def _get_entity_filmstrip_response(
+    response: Response,
+    project_name: str,
+    entity_type: str,
+    entity_id: str,
+    *,
+    user: UserEntity,
+    placeholder: PlaceholderOption,
+) -> FilmstripModel | Response:
+    try:
+        filmstrip = await get_entity_filmstrip(
+            project_name,
+            entity_type,
+            entity_id,
+            user=user,
+        )
+    except NotFoundException:
+        if placeholder == "empty":
+            return Response(
+                status_code=204,
+                headers={"Cache-Control": FILMSTRIP_CACHE_CONTROL},
+            )
+        raise
+    response.headers["Cache-Control"] = FILMSTRIP_CACHE_CONTROL
+    return filmstrip
+
+
+FILMSTRIP_DESCRIPTION = """
+Returns the filmstrip of the latest video reviewable of the entity:
+an URL of an AVIF image with frames sampled evenly from the video,
+placed in a grid (left to right, top to bottom), and its layout.
+
+Frame `i` is taken from the middle of the i-th of N equally long segments
+of the video. The filmstrip is created on the first request.
+
+If there is no video reviewable, the endpoint returns 204 No Content
+(or 404 Not Found when `placeholder` is set to `none`).
+"""
 
 
 # TODO: This function is a duplicate of the one in ayon_server/helpers/thumbnails
@@ -267,6 +318,30 @@ async def get_folder_thumbnail(
     )
 
 
+@router.get(
+    "/projects/{project_name}/folders/{folder_id}/filmstrip",
+    dependencies=[NoTraces, AllowGuests],
+    response_model=FilmstripModel,
+    description=FILMSTRIP_DESCRIPTION,
+)
+async def get_folder_filmstrip(
+    response: Response,
+    user: CurrentUser,
+    project_name: ProjectName,
+    folder_id: FolderID,
+    placeholder: PlaceholderOption = Query("empty"),
+) -> FilmstripModel | Response:
+    """Get a hover-scrub filmstrip of the folder"""
+    return await _get_entity_filmstrip_response(
+        response,
+        project_name,
+        "folder",
+        folder_id,
+        user=user,
+        placeholder=placeholder,
+    )
+
+
 #
 # Versions endpoints
 #
@@ -299,6 +374,53 @@ async def create_version_thumbnail(
     )
 
 
+class EntityThumbnailFromFileRequestModel(OPModel):
+    file_id: str = Field(..., title="Video file ID", **EntityID.META)
+    timestamp: float = Field(0.0, title="Time of the frame in seconds", ge=0)
+
+
+@router.post("/projects/{project_name}/{entity_type}/{entity_id}/thumbnail/fromFile")
+async def create_entity_thumbnail_from_file(
+    payload: EntityThumbnailFromFileRequestModel,
+    user: CurrentUser,
+    project_name: ProjectName,
+    entity_type: PathProjectLevelEntityType,
+    entity_id: PathEntityID,
+) -> CreateThumbnailResponseModel:
+    """Set an entity thumbnail from a frame of a video file."""
+
+    if entity_type not in ("folder", "task", "version", "workfile"):
+        raise BadRequestException(
+            f"Entity type {entity_type} does not support thumbnail from file"
+        )
+
+    entity_class = get_entity_class(entity_type)
+    entity = await entity_class.load(project_name, entity_id)
+
+    assert isinstance(
+        entity,
+        FolderEntity | TaskEntity | VersionEntity | WorkfileEntity,
+    )
+
+    await entity.ensure_update_access(user, thumbnail_only=entity_type == "folder")
+
+    frame = await get_file_still(project_name, payload.file_id, payload.timestamp)
+
+    thumbnail_id = EntityID.create()
+    affected_entities = await store_thumbnail(
+        project_name=project_name,
+        thumbnail_id=thumbnail_id,
+        payload=frame,
+        mime="image/jpeg",
+        user_name=user.name,
+        entity=entity,
+    )
+    return CreateThumbnailResponseModel(
+        id=thumbnail_id,
+        affected_entities=affected_entities,
+    )
+
+
 @router.get(
     "/projects/{project_name}/versions/{version_id}/thumbnail",
     dependencies=[NoTraces, AllowGuests],
@@ -317,6 +439,30 @@ async def get_version_thumbnail(
         user=user,
         placeholder=placeholder,
         original=original,
+    )
+
+
+@router.get(
+    "/projects/{project_name}/versions/{version_id}/filmstrip",
+    dependencies=[NoTraces, AllowGuests],
+    response_model=FilmstripModel,
+    description=FILMSTRIP_DESCRIPTION,
+)
+async def get_version_filmstrip(
+    response: Response,
+    user: CurrentUser,
+    project_name: ProjectName,
+    version_id: VersionID,
+    placeholder: PlaceholderOption = Query("empty"),
+) -> FilmstripModel | Response:
+    """Get a hover-scrub filmstrip of the version"""
+    return await _get_entity_filmstrip_response(
+        response,
+        project_name,
+        "version",
+        version_id,
+        user=user,
+        placeholder=placeholder,
     )
 
 
@@ -422,6 +568,30 @@ async def get_task_thumbnail(
         user=user,
         placeholder=placeholder,
         original=original,
+    )
+
+
+@router.get(
+    "/projects/{project_name}/tasks/{task_id}/filmstrip",
+    dependencies=[NoTraces, AllowGuests],
+    response_model=FilmstripModel,
+    description=FILMSTRIP_DESCRIPTION,
+)
+async def get_task_filmstrip(
+    response: Response,
+    user: CurrentUser,
+    project_name: ProjectName,
+    task_id: TaskID,
+    placeholder: PlaceholderOption = Query("empty"),
+) -> FilmstripModel | Response:
+    """Get a hover-scrub filmstrip of the task"""
+    return await _get_entity_filmstrip_response(
+        response,
+        project_name,
+        "task",
+        task_id,
+        user=user,
+        placeholder=placeholder,
     )
 
 

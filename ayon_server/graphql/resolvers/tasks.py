@@ -1,8 +1,7 @@
 import json
 from typing import Annotated
 
-from ayon_server.access.access_groups import AccessGroups
-from ayon_server.access.utils import path_to_paths
+from ayon_server.access.task_access import FullAccess, create_task_acl
 from ayon_server.entities import ProjectEntity
 from ayon_server.entities.core import attribute_library
 from ayon_server.exceptions import BadRequestException, NotFoundException
@@ -21,8 +20,8 @@ from ayon_server.graphql.resolvers.common import (
     ColumnMetadata,
     FieldInfo,
     argdesc,
-    create_child_folder_ctes,
     create_folder_access_list,
+    folder_subtree_condition,
     get_folder_fields_block,
     get_has_links_conds,
     resolve,
@@ -41,9 +40,14 @@ from ayon_server.types import (
 from ayon_server.utils import SQLTool
 
 from .common import (
+    ARGTextSearch,
+    ARGTextSearchScope,
     ARGVisibility,
     EntityVisibility,
     build_search_conditions,
+    build_text_search,
+    get_resolved_attrib_expression,
+    latest_comments_sql,
 )
 from .field_stats import (
     MetricTargetInput,
@@ -75,52 +79,6 @@ SORT_OPTIONS = {
     "updatedBy": "tasks.updated_by",
     "folderName": "folders.name",
 }
-
-
-class FullAccess(Exception):
-    pass
-
-
-async def create_task_acl(
-    project_name: str, access_group_names: list[str]
-) -> tuple[set[str], bool]:
-    """Get the access control list for tasks based on access groups.
-
-    - set of folder paths we have full access to
-    - bool indicating if we have 'assigned' access
-
-    raises FullAccess if we have full access to all tasks
-
-    """
-
-    full_access = set()
-    assigned_access: bool = False
-
-    for ag_name in access_group_names:
-        if (ag_name, project_name) in AccessGroups.access_groups:
-            ag_perms = AccessGroups.access_groups[(ag_name, project_name)]
-        elif (ag_name, "_") in AccessGroups.access_groups:
-            ag_perms = AccessGroups.access_groups[(ag_name, "_")]
-        else:
-            continue
-        read_perms = ag_perms.read
-        if not read_perms.enabled:
-            # we have an access group that does not restrict read access,
-            # so we have full access
-            raise FullAccess()
-        for acl in read_perms.access_list:
-            if acl.access_type == "assigned":
-                assigned_access = True
-                continue
-
-            if acl.path is None:
-                # make linter happy. path is nullable only for 'assigned' type
-                continue
-
-            for p in path_to_paths(acl.path, True, True):
-                full_access.add(p)
-
-    return full_access, assigned_access
 
 
 async def get_tasks(
@@ -184,6 +142,8 @@ async def get_tasks(
         argdesc("Include tasks in child folders when folderIds is used"),
     ] = False,
     search: Annotated[str | None, argdesc("Fuzzy text search filter")] = None,
+    text_search: ARGTextSearch = None,
+    text_search_scope: ARGTextSearchScope = None,
     filter: Annotated[str | None, argdesc("Filter tasks using QueryFilter")] = None,
     folder_filter: Annotated[
         str | None, argdesc("Filter tasks by queryfilter on folders")
@@ -237,66 +197,23 @@ async def get_tasks(
     ]
 
     if fields.any_endswith("hasReviewables"):
-        sql_cte.append(
+        sql_columns.append(
             f"""
-            reviewables AS (
-                SELECT v.task_id AS task_id FROM project_{project_name}.activity_feed af
-                INNER JOIN project_{project_name}.versions v
+            EXISTS (
+                SELECT 1 FROM project_{project_name}.versions v
+                INNER JOIN project_{project_name}.activity_feed af
                 ON af.entity_id = v.id
                 AND af.entity_type = 'version'
                 AND af.activity_type = 'reviewable'
-            )
+                WHERE v.task_id = tasks.id
+                OFFSET 0
+            ) AS has_reviewables
             """
-        )
-
-        sql_columns.append(
-            "EXISTS (SELECT 1 FROM reviewables WHERE task_id = tasks.id) "
-            "AS has_reviewables"
         )
 
     if fields.any_endswith("latestComments"):
-        sql_cte.append(
-            f"""
-            comments AS (
-                SELECT
-                    entity_id,
-                    json_agg(
-                        json_build_object(
-                            'activity_id', activity_id,
-                            'body', body,
-                            'author', author,
-                            'created_at', created_at
-                        )
-                        ORDER BY created_at DESC
-                    ) AS comments
-                FROM (
-                    SELECT
-                        activity_id,
-                        entity_id,
-                        body,
-                        activity_data->>'author' AS author,
-                        created_at,
-                        row_number() OVER (
-                            PARTITION BY entity_id
-                            ORDER BY created_at DESC
-                        ) AS rn
-                    FROM project_{project_name}.activity_feed
-                    WHERE activity_type = 'comment'
-                    AND entity_type = 'task'
-                    AND reference_type = 'origin'
-                ) x
-                WHERE rn <= 5
-                GROUP BY entity_id
-            )
-            """
-        )
-        sql_columns.append("c.comments AS latest_comments")
-        sql_joins.append(
-            """
-            LEFT JOIN comments c
-            ON c.entity_id = tasks.id
-            """
-        )
+        comments = latest_comments_sql(project_name, "task", "tasks.id")
+        sql_columns.append(f"{comments} AS latest_comments")
 
     if ids is not None:
         if not ids:
@@ -318,13 +235,8 @@ async def get_tasks(
             return TasksConnection()
 
         if include_folder_children:
-            use_folder_query = True
-            sql_cte.extend(create_child_folder_ctes(project_name, folder_ids))
-            sql_joins.append(
-                """
-                INNER JOIN child_folder_ids AS cfi
-                ON tasks.folder_id = cfi.id
-                """
+            sql_conditions.append(
+                await folder_subtree_condition(project_name, folder_ids, "f_ex.path")
             )
 
         else:
@@ -421,6 +333,10 @@ async def get_tasks(
                 if sql_acl_conds:
                     sql_conditions.append(f"({' OR '.join(sql_acl_conds)})")
 
+    task_attrib_exp = get_resolved_attrib_expression(
+        "task", "tasks.attrib", inherited="f_ex.attrib"
+    )
+
     if attributes:
         for attribute_input in attributes:
             if not attribute_library.is_valid("task", attribute_input.name):
@@ -428,8 +344,8 @@ async def get_tasks(
             values = [v.replace("'", "''") for v in attribute_input.values]
             sql_conditions.append(
                 f"""
-                (coalesce(f_ex.attrib, '{{}}'::jsonb ) || tasks.attrib)
-                ->>'{attribute_input.name}' IN {SQLTool.array(values)}
+                ({task_attrib_exp(attribute_input.name)})
+                #>> '{{}}' IN {SQLTool.array(values)}
                 """
             )
 
@@ -460,9 +376,7 @@ async def get_tasks(
             fq,
             column_whitelist=column_whitelist,
             table_prefix="tasks",
-            column_map={
-                "attrib": "(coalesce(f_ex.attrib, '{}'::jsonb ) || tasks.attrib)"
-            },
+            column_map={"attrib": task_attrib_exp},
         ):
             sql_conditions.append(fcond)
 
@@ -489,7 +403,14 @@ async def get_tasks(
             fq,
             column_whitelist=column_whitelist,
             table_prefix="folders",
-            column_map={"attrib": "f_ex.attrib"},
+            column_map={
+                "attrib": get_resolved_attrib_expression(
+                    "folder",
+                    "folders.attrib",
+                    inherited="folder_ex.attrib",
+                    project="projects.attrib",
+                )
+            },
         ):
             sql_conditions.append(fcond)
             use_folder_query = True
@@ -506,6 +427,13 @@ async def get_tasks(
             ],
         ):
             sql_conditions.append(cond)
+
+    if text_search:
+        cte, condition = await build_text_search(
+            info.context["user"], project_name, "task", text_search, text_search_scope
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
 
     #
     # Additional joins
@@ -541,8 +469,7 @@ async def get_tasks(
             columns.extend(["hierarchy.path", "tasks.name"])
         elif sort_key.startswith("attrib."):
             attr_name = sort_key[7:]
-            exp = "(f_ex.attrib || tasks.attrib)"
-            attr_case = await get_attrib_sort_case(attr_name, exp)
+            attr_case = await get_attrib_sort_case(attr_name, task_attrib_exp)
             columns.append(attr_case)
         else:
             raise BadRequestException(f"Invalid sort_by value: {sort_key}")
@@ -579,10 +506,7 @@ async def get_tasks(
 
     if sql_cte:
         cte = ", ".join(sql_cte)
-        # RECURSIVE (harmless for the non-recursive CTEs here) is required
-        # when folder_ids+includeFolderChildren adds create_child_folder_ctes'
-        # self-referencing CTE.
-        cte = f"WITH RECURSIVE {cte}"
+        cte = f"WITH {cte}"
     else:
         cte = ""
 

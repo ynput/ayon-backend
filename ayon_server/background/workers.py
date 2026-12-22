@@ -1,8 +1,10 @@
+from ayon_server.entity_search import entity_indexer
 from ayon_server.installer import background_installer
 
 from .background_worker import BackgroundWorker
 from .invalidate_actions import invalidate_actions
 from .log_collector import log_collector
+from .replica_heartbeat import replica_heartbeat
 
 
 class BackgroundWorkers:
@@ -22,8 +24,10 @@ class BackgroundWorkers:
     def __init__(self):
         self.tasks: list[BackgroundWorker] = [
             background_installer,
+            entity_indexer,
             invalidate_actions,
             log_collector,
+            replica_heartbeat,
         ]
 
     def start(self):

@@ -1,3 +1,5 @@
+import functools
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -8,7 +10,22 @@ from ayon_server.logging import logger
 from ayon_server.types import OPModel
 from ayon_server.utils import get_nickname
 
-PROJECT_LIST_REBUILD_LOCK = 0x41594F50
+# Project delete/rename hold it exclusively, queries over all project schemas shared
+PROJECT_SCHEMAS_LOCK = "projects:schemas"
+
+
+def reads_all_projects[**P, R](
+    func: Callable[P, Awaitable[R]],
+) -> Callable[P, Awaitable[R]]:
+    """Run a query over many project schemas without racing project deletion."""
+
+    @functools.wraps(func)
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        async with Postgres.transaction():
+            await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK, shared=True)
+            return await func(*args, **kwargs)
+
+    return wrapper
 
 
 class ProjectListItem(OPModel):
@@ -39,9 +56,7 @@ async def build_project_list() -> list[ProjectListItem]:
     try:
         async with Postgres.transaction():
             # held until the cache is written, so a stale rebuild can never write last
-            await Postgres.execute(
-                "SELECT pg_advisory_xact_lock($1)", PROJECT_LIST_REBUILD_LOCK
-            )
+            await Postgres.advisory_xact_lock("project-list:rebuild")
             stmt = await Postgres.prepare(q)
             async for row in stmt.cursor():
                 result.append(
@@ -89,27 +104,30 @@ async def get_project_list(
     return list(reduced_project_list)
 
 
+async def project_schema_exists(project_name: str) -> bool:
+    """Return whether the database schema of the project exists.
+
+    Sweeps over the project list use it to tell a project deleted
+    after the list was read from a broken one.
+    """
+    query = "SELECT to_regnamespace($1) IS NOT NULL AS exists"
+    row = await Postgres.fetchrow(query, f"project_{project_name}")
+    return bool(row and row["exists"])
+
+
 async def get_project_info(
     project_name: str,
     *,
-    project_code: str | None = None,
     with_skeleton=False,
 ) -> ProjectListItem:
     """Return a single project info
 
     Retrieves the project info by name case insensitively.
-    If project_code is provided, both name and code are checked for a match.
-    This may be use to ensure that project name and code are unique, not
-    as the mean of retrieving a single project as it is not explicit
-    which project will be returned if both name and code are provided,
-    but belong to different projects.
     """
     project_list = await get_project_list(with_skeleton=with_skeleton)
     project_name = project_name.lower()
     for project in project_list:
         if project.name.lower() == project_name:
-            return project
-        if project_code and project.code.lower() == project_code.lower():
             return project
     raise NotFoundException(f"Project {project_name} not found")
 

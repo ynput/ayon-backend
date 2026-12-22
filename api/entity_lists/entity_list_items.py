@@ -1,3 +1,7 @@
+from typing import Annotated
+
+from fastapi import Path
+
 from ayon_server.api.dependencies import (
     CurrentUser,
     EntityListID,
@@ -15,6 +19,7 @@ from ayon_server.entity_lists.models import (
 )
 from ayon_server.exceptions import BadRequestException
 from ayon_server.lib.postgres import Postgres
+from ayon_server.utils import EntityID
 
 from .router import router
 
@@ -122,7 +127,7 @@ async def _multi_merge(
 ) -> None:
     existing_ids = {item.id for item in entity_list.items}
 
-    for i, item in enumerate(payload):
+    for item in payload:
         if item.id in existing_ids:
             patched_fields = item.model_dump(exclude_unset=True).keys()
             if "entity_id" in patched_fields and item.entity_id is None:
@@ -130,11 +135,10 @@ async def _multi_merge(
                 existing_ids.remove(item.id)
                 continue
 
-            pos = i if item.position is None else item.position
             await entity_list.update(
                 item.id,
                 entity_id=item.entity_id,
-                position=pos,
+                position=item.position,
                 label=item.label if "label" in patched_fields else None,
                 attrib=item.attrib if "attrib" in patched_fields else None,
                 data=item.data if "data" in patched_fields else None,
@@ -173,7 +177,8 @@ async def _multi_merge(
 async def update_entity_list_items(
     user: CurrentUser,
     project_name: ProjectName,
-    list_id: str,
+    # the path parameter is list_id here, EntityListID expects entity_list_id
+    list_id: Annotated[str, Path(title="Entity list ID", **EntityID.META)],
     sender: Sender,
     sender_type: SenderType,
     payload: EntityListMultiPatchModel,

@@ -1,0 +1,65 @@
+"""Users listing must not leak users or login details to other users."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from ayon_server.entities import UserEntity
+from ayon_server.exceptions import ForbiddenException
+from ayon_server.graphql.nodes.user import user_from_record
+from ayon_server.graphql.resolvers.users import get_users
+
+pytestmark = pytest.mark.anyio
+
+
+def make_info(projects: list[str]) -> Any:
+    user = UserEntity(
+        payload={
+            "name": "alice",
+            "data": {"accessGroups": {p: ["artist"] for p in projects}},
+        },
+        exists=True,
+    )
+    return type("Info", (), {"context": {"user": user}})()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"projects": []},
+        {"projects": [], "emails": ["bob@example.com"]},
+        {"project_name": "secretproj"},
+        {"projects": ["myproj", "secretproj"]},
+    ],
+)
+async def test_users_listing_requires_access(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ForbiddenException):
+        await get_users(None, make_info(["myproj"]), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "viewer, viewer_data, visible",
+    [
+        ("alice", {}, False),
+        ("svc", {}, True),
+        ("boss", {"isManager": True}, True),
+    ],
+)
+async def test_login_details_hidden_from_others(
+    viewer: str, viewer_data: dict[str, Any], visible: bool
+) -> None:
+    now = datetime.now(UTC)
+    record = {
+        "name": "svc",
+        "active": True,
+        "created_at": now,
+        "updated_at": now,
+        "attrib": {},
+        "data": {"password": "hash", "apiKeyPreview": "0123***cdef"},
+    }
+    current = UserEntity(payload={"name": viewer, "data": viewer_data}, exists=True)
+    node = await user_from_record(None, record, {"user": current})
+    assert node.has_password is visible
+    assert (node.apiKeyPreview == "0123***cdef") is visible

@@ -3,6 +3,7 @@ from typing import Any
 from ayon_server.api.dependencies import (
     AllowGuests,
     CurrentUser,
+    NoDelegatedAccess,
 )
 from ayon_server.auth.session import Session
 from ayon_server.entities import UserEntity
@@ -30,10 +31,8 @@ async def get_current_user_profile(
     the user is still logged in.
     """
 
-    payload = user.payload
+    payload = user.as_user(user)
     payload.ui_exposure_level = await user.get_ui_exposure_level()
-    if payload.data:
-        payload.data.pop("supportToken", None)
     return payload
 
 
@@ -54,7 +53,7 @@ async def update_guest_attrib(
     await Session.update(token, user)
 
 
-@router.patch("", dependencies=[AllowGuests])
+@router.patch("", dependencies=[NoDelegatedAccess, AllowGuests])
 async def update_current_user_profile(
     payload: UserPatchModel,
     user: CurrentUser,

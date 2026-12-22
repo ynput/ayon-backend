@@ -225,6 +225,14 @@ class ProjectManagementPermissions(BaseSettingsModel):
         description="Allow users to view or edit the project addon settings",
         widget="permission",
     )
+    force_delete: bool = SettingsField(
+        False,
+        title="Allow force delete folders",
+        description=(
+            "Allow users to delete folders that contain products, "
+            "together with all their products and versions"
+        ),
+    )
 
 
 # Full permissions model, we separate project and studio permissions here

@@ -1,5 +1,6 @@
 import asyncio
 import os
+from typing import Any
 
 import aiofiles
 from fastapi import Response
@@ -31,17 +32,104 @@ from ayon_server.utils.request_coalescer import RequestCoalescer
 PREVIEW_SEMAPHORE = asyncio.Semaphore(3)
 
 
+def get_last_frame_time(media_info: dict[str, Any]) -> float | None:
+    """Return the time (in seconds) of the last frame, None if unknown.
+
+    ffmpeg finds no frame at the full duration, so step back one frame
+    (0.1s if the frame rate is unknown, enough for 10 fps and more).
+    """
+    duration = media_info.get("duration") or 0.0
+    if duration <= 0:
+        return None
+    frame_rate = media_info.get("frameRate") or 0.0
+    return max(duration - (1 / frame_rate if frame_rate else 0.1), 0.0)
+
+
+def get_thumbnail_timestamp(
+    media_info: dict[str, Any],
+    duration_split: float,
+) -> float | None:
+    """Return the time (in seconds) of a video frame used for its thumbnail.
+
+    `duration_split` is a fraction of the video duration (0 is the first
+    frame, 0.5 the middle frame). The time is limited to the last frame.
+    None (the first frame) is returned for images and very short videos.
+    """
+    duration = media_info.get("duration") or 0.0
+    last_frame = get_last_frame_time(media_info)
+    if duration_split <= 0 or duration <= 0.1 or last_frame is None:
+        return None
+    return min(duration * duration_split, last_frame)
+
+
 async def create_video_thumbnail(
     video_path: str,
     *,
     timestamp: float | None = None,
     thumbnail: bool = True,
 ) -> bytes:
-    """Create a thumbnail image for a video file.
+    """Create a thumbnail image, falling back to the first frame if needed.
 
     Returns the thumbnail image as bytes.
     """
+    if timestamp is not None:
+        try:
+            if content := await _extract_video_thumbnail(
+                video_path, timestamp=timestamp, thumbnail=thumbnail
+            ):
+                return content
+        except Exception as e:
+            logger.warning(f"Unable to create thumbnail at {timestamp}s: {e}")
 
+    return await _extract_video_thumbnail(video_path, thumbnail=thumbnail)
+
+
+async def get_file_still(project_name: str, file_id: str, timestamp: float) -> bytes:
+    """Return a full-size frame of a project file at `timestamp` seconds.
+
+    The time is limited to the last frame: a player paused at the end
+    reports the full duration, where ffmpeg finds no frame.
+
+    Raises NotFoundException if the file or the frame is not available.
+    """
+    row = await Postgres.fetchrow(
+        f"SELECT data->'mediaInfo' AS media_info FROM project_{project_name}.files"
+        " WHERE id = $1",
+        file_id,
+    )
+    last_frame = get_last_frame_time((row and row["media_info"]) or {})
+    if last_frame is not None:
+        timestamp = min(timestamp, last_frame)
+
+    storage = await Storages.project(project_name)
+    if storage.storage_type == "local":
+        path = await storage.get_path(file_id)
+        if not os.path.isfile(path):
+            raise NotFoundException("File not found")
+    elif storage.storage_type == "s3":
+        path = await storage.get_signed_url(file_id)
+    else:
+        raise AyonException("Unsupported storage type. This should not happen")
+
+    # No first-frame fallback: the caller asked for this exact frame
+    try:
+        frame = await _extract_video_thumbnail(
+            path, timestamp=timestamp, thumbnail=False
+        )
+    except Exception as e:
+        logger.error(f"Failed to extract a frame from {project_name}/{file_id}: {e}")
+        raise NotFoundException("No frame available at the given time")
+    if not frame:
+        raise NotFoundException("No frame available at the given time")
+    return frame
+
+
+async def _extract_video_thumbnail(
+    video_path: str,
+    *,
+    timestamp: float | None = None,
+    thumbnail: bool = True,
+) -> bytes:
     async with PREVIEW_SEMAPHORE:
         async with aiofiles.tempfile.NamedTemporaryFile(
             suffix=".jpg", delete=True
@@ -113,9 +201,12 @@ async def obtain_file_preview(
     | VersionEntity
     | WorkfileEntity
     | None = None,
+    duration_split: float | None = None,
 ) -> bytes:
     """Return a preview image for a file as bytes.
 
+    `duration_split` selects the frame of a video used for a newly created
+    preview (see `get_thumbnail_timestamp`), the first frame by default.
 
     Raises:
         - UnsupportedMediaException if the mimetype is not supported
@@ -173,8 +264,15 @@ async def obtain_file_preview(
         raise AyonException("Unsupported storage type. This should not happen")
 
     if is_video_mime_type(mime_type) or is_image_mime_type(mime_type):
+        timestamp = None
+        if duration_split:
+            timestamp = get_thumbnail_timestamp(
+                file_data.get("mediaInfo") or {}, duration_split
+            )
         try:
-            pvw_bytes = await create_video_thumbnail(path, thumbnail=thumbnail)
+            pvw_bytes = await create_video_thumbnail(
+                path, timestamp=timestamp, thumbnail=thumbnail
+            )
         except Exception as e:
             logger.error(
                 f"Error creating preview for {project_name}/{file_id}: {str(e)}"

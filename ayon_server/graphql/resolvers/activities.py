@@ -4,6 +4,7 @@ from typing import Annotated
 
 from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.entities import ProjectEntity
+from ayon_server.exceptions import ForbiddenException
 from ayon_server.graphql.connections import ActivitiesConnection
 from ayon_server.graphql.edges import ActivityEdge
 from ayon_server.graphql.nodes.activity import ActivityNode
@@ -13,6 +14,7 @@ from ayon_server.graphql.resolvers.common import (
     ARGFirst,
     ARGLast,
     argdesc,
+    create_folder_access_list,
     resolve,
 )
 from ayon_server.graphql.resolvers.pagination import create_pagination
@@ -269,6 +271,52 @@ async def get_activities(
             # so can see only activities without category
             sql_conditions.append("activity_data->>'category' IS NULL")
 
+        try:
+            access_list = await create_folder_access_list(root, info)
+        except ForbiddenException:
+            # no readable folder: drop rows instead of failing the whole query
+            access_list = []
+        if access_list == []:
+            sql_conditions.append("FALSE")
+        elif access_list is not None:
+            origin_id = "(activity_data->'origin'->>'id')::UUID"
+            sql_joins.append(
+                f"""
+                LEFT JOIN project_{project_name}.hierarchy AS origin_folder
+                ON origin_folder.id = CASE activity_data->'origin'->>'type'
+                    WHEN 'folder' THEN {origin_id}
+                    WHEN 'task' THEN (
+                        SELECT t.folder_id FROM project_{project_name}.tasks t
+                        WHERE t.id = {origin_id}
+                    )
+                    WHEN 'product' THEN (
+                        SELECT p.folder_id FROM project_{project_name}.products p
+                        WHERE p.id = {origin_id}
+                    )
+                    WHEN 'version' THEN (
+                        SELECT p.folder_id FROM project_{project_name}.versions v
+                        JOIN project_{project_name}.products p ON p.id = v.product_id
+                        WHERE v.id = {origin_id}
+                    )
+                    WHEN 'representation' THEN (
+                        SELECT p.folder_id
+                        FROM project_{project_name}.representations r
+                        JOIN project_{project_name}.versions v ON v.id = r.version_id
+                        JOIN project_{project_name}.products p ON p.id = v.product_id
+                        WHERE r.id = {origin_id}
+                    )
+                    WHEN 'workfile' THEN (
+                        SELECT t.folder_id FROM project_{project_name}.workfiles w
+                        JOIN project_{project_name}.tasks t ON t.id = w.task_id
+                        WHERE w.id = {origin_id}
+                    )
+                END
+                """
+            )
+            sql_conditions.append(
+                f"origin_folder.path like ANY ('{{ {','.join(access_list)} }}')"
+            )
+
     if categories:
         cat_conds = []
         if None in categories:
@@ -319,6 +367,7 @@ async def get_activities(
         after,
         last,
         before,
+        skippable=True,
     )
     sql_conditions.append(paging_conds)
 
@@ -356,4 +405,5 @@ async def get_activities(
         last=last,
         context=info.context,
         order_by=order_by,
+        skippable=True,
     )

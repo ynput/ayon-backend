@@ -17,8 +17,8 @@ from ayon_server.graphql.resolvers.common import (
     ColumnMetadata,
     FieldInfo,
     argdesc,
-    create_child_folder_ctes,
     create_folder_access_list,
+    folder_subtree_condition,
     get_folder_fields_block,
     get_has_links_conds,
     get_product_fields_block,
@@ -34,7 +34,13 @@ from ayon_server.graphql.resolvers.pagination import (
 )
 from ayon_server.graphql.types import Info
 from ayon_server.helpers.hierarchy_cache import AYON_INTERNAL_FOLDER_NAME
-from ayon_server.sqlfilter import QueryFilter, build_filter, filter_columns
+from ayon_server.sqlfilter import (
+    QueryCondition,
+    QueryFilter,
+    build_condition,
+    build_filter,
+    filter_columns,
+)
 from ayon_server.types import (
     validate_name_list,
     validate_status_list,
@@ -43,9 +49,19 @@ from ayon_server.types import (
 from ayon_server.utils import SQLTool
 
 from .common import (
+    ARGTextSearch,
+    ARGTextSearchScope,
     ARGVisibility,
     EntityVisibility,
     build_search_conditions,
+    build_text_search,
+    latest_comments_sql,
+)
+from .featured_versions import (
+    CandidateCondition,
+    done_statuses_cte,
+    featured_version_id,
+    featured_version_joins,
 )
 from .field_stats import (
     MetricTargetInput,
@@ -53,7 +69,12 @@ from .field_stats import (
     generate_specific_stats_columns,
     generate_stats_columns,
 )
-from .sorting import get_attrib_sort_case, get_status_sort_case
+from .sorting import (
+    get_attrib_sort_case,
+    get_folder_types_sort_case,
+    get_status_sort_case,
+    get_task_types_sort_case,
+)
 
 SORT_OPTIONS = {
     "author": "versions.author",
@@ -100,11 +121,80 @@ FILTER_COLUMN_SOURCES = {
 }
 
 
-def available_joins(project_name: str) -> dict[str, str]:
+def _filter_active_conditions(fq: QueryFilter) -> list[QueryCondition]:
+    """Conditions on the active state that every matching version meets.
+
+    Only conditions joined by AND (directly or in nested AND groups)
+    are returned, a condition in an OR group doesn't have to be met.
+    """
+    if fq.operator != "and" and len(fq.conditions) > 1:
+        return []
+    result: list[QueryCondition] = []
+    for condition in fq.conditions:
+        if isinstance(condition, QueryFilter):
+            result.extend(_filter_active_conditions(condition))
+        elif condition.key == "active":
+            result.append(condition)
+    return result
+
+
+def active_candidate_condition(
+    ids: list[str] | None,
+    visibility: EntityVisibility,
+    filter: QueryFilter | None,
+) -> CandidateCondition | None:
+    """Limit the latest / latest done / hero candidates by active state.
+
+    The featured version of a product is picked before the conditions
+    of the query are applied. Without this, a query for active versions
+    only would return nothing for a product whose newest version is
+    inactive, instead of its latest active version.
+
+    Only the active state applies to the candidates: an inactive version
+    is as good as deleted for a query that leaves it out. Other conditions
+    (status, tags, ...) don't change which version is the latest.
+    """
+    conditions: list[CandidateCondition] = []
+
+    # Visibility is not applied when ids are given
+    if ids is None:
+        if visibility == EntityVisibility.VISIBLE:
+            conditions.append(lambda alias: f"{alias}.active")
+        elif visibility == EntityVisibility.HIDDEN:
+            # Every version of an inactive product or folder is hidden
+            conditions.append(
+                lambda alias: (
+                    f"(NOT {alias}.active"
+                    " OR NOT products.active"
+                    " OR NOT folder_ex.active)"
+                )
+            )
+
+    if filter:
+        if active_conditions := _filter_active_conditions(filter):
+            conditions.append(
+                lambda alias: " AND ".join(
+                    build_condition(c, column_whitelist=["active"], table_prefix=alias)
+                    for c in active_conditions
+                )
+            )
+
+    if not conditions:
+        return None
+    return lambda alias: " AND ".join(c(alias) for c in conditions)
+
+
+def available_joins(
+    project_name: str,
+    candidate_condition: CandidateCondition | None = None,
+) -> dict[str, str]:
     """Every join the versions query can use, keyed by its SQL alias.
 
     Order matters: joins are emitted in the order they are defined here,
     so a join may only reference the versions table or an alias above it.
+
+    `candidate_condition` limits the versions the latest / latest done /
+    hero version of a product is picked from (see featured_version_joins).
     """
     return {
         "products": f"""
@@ -122,11 +212,6 @@ def available_joins(project_name: str) -> dict[str, str]:
         "tasks": f"""
             LEFT JOIN project_{project_name}.tasks AS tasks
             ON tasks.id = versions.task_id
-            """,
-        # Descendants of folder_ids, resolved by create_child_folder_ctes
-        "cfi": """
-            INNER JOIN child_folder_ids AS cfi
-            ON cfi.id = products.folder_id
             """,
         "gav": """
             INNER JOIN guest_accessible_versions AS gav
@@ -147,29 +232,8 @@ def available_joins(project_name: str) -> dict[str, str]:
         # rescanning the whole aggregated comment set per output row.
         "comments": f"""
             LEFT JOIN LATERAL (
-                SELECT json_agg(
-                    json_build_object(
-                        'activity_id', activity_id,
-                        'body', body,
-                        'author', author,
-                        'created_at', created_at
-                    )
-                    ORDER BY created_at DESC
-                ) AS comments
-                FROM (
-                    SELECT
-                        activity_id,
-                        body,
-                        activity_data->>'author' AS author,
-                        created_at
-                    FROM project_{project_name}.activity_feed
-                    WHERE activity_type = 'comment'
-                    AND entity_type = 'version'
-                    AND reference_type = 'origin'
-                    AND entity_id = versions.id
-                    ORDER BY created_at DESC
-                    LIMIT 5
-                ) x
+                SELECT {latest_comments_sql(project_name, "version", "versions.id")}
+                AS comments
             ) comments ON true
             """,
         # A correlated LATERAL probe (indexed on activity_references.entity_id)
@@ -187,28 +251,6 @@ def available_joins(project_name: str) -> dict[str, str]:
                 LIMIT 1
             ) rv ON true
             """,
-        "lv": f"""
-            LEFT JOIN LATERAL (
-                SELECT id
-                FROM project_{project_name}.versions lv_inner
-                WHERE lv_inner.product_id = versions.product_id
-                AND lv_inner.version >= 0
-                ORDER BY lv_inner.creation_order DESC
-                LIMIT 1
-            ) lv ON true
-            """,
-        # Depends on the done_statuses CTE
-        "ldv": f"""
-            LEFT JOIN LATERAL (
-                SELECT v.id
-                FROM project_{project_name}.versions v
-                WHERE v.product_id = versions.product_id
-                AND v.version >= 0
-                AND v.status IN (SELECT name FROM done_statuses)
-                ORDER BY v.creation_order DESC
-                LIMIT 1
-            ) ldv ON true
-            """,
         "hv": f"""
             LEFT JOIN LATERAL (
                 SELECT
@@ -221,6 +263,7 @@ def available_joins(project_name: str) -> dict[str, str]:
                 LIMIT 1
             ) hv ON true
             """,
+        **featured_version_joins(project_name, "versions", candidate_condition),
     }
 
 
@@ -242,8 +285,12 @@ class Joins:
     rather than once per returned row.
     """
 
-    def __init__(self, project_name: str) -> None:
-        self._available = available_joins(project_name)
+    def __init__(
+        self,
+        project_name: str,
+        candidate_condition: CandidateCondition | None = None,
+    ) -> None:
+        self._available = available_joins(project_name, candidate_condition)
         self._for_filter: set[str] = set()
         self._for_sort: set[str] = set()
         self._for_output: set[str] = set()
@@ -390,6 +437,8 @@ async def get_versions(
         str | None,
         argdesc("Fuzzy text search filter"),
     ] = None,
+    text_search: ARGTextSearch = None,
+    text_search_scope: ARGTextSearchScope = None,
     filter: Annotated[
         str | None,
         argdesc("Filter tasks using QueryFilter"),
@@ -440,7 +489,14 @@ async def get_versions(
     sql_cte = []
     sql_conditions = []
 
-    joins = Joins(project_name)
+    filter_query = QueryFilter(**json.loads(filter)) if filter else None
+
+    # latestOnly / featuredOnly / isLatest pick the versions of the active
+    # state the query asks for (visibility or 'active' in the filter)
+    joins = Joins(
+        project_name,
+        active_candidate_condition(ids, visibility, filter_query),
+    )
     # products is unconditional in both roles: it is the root every
     # folder-side join hangs off (they all match on products.folder_id)
     # and what latestPerFolder groups by, and it supplies output columns.
@@ -543,9 +599,12 @@ async def get_versions(
             return VersionsConnection()
 
         if include_folder_children:
-            sql_cte.extend(create_child_folder_ctes(project_name, folder_ids))
-            # The join itself is the filter
-            joins.for_filter("cfi")
+            joins.for_filter("folder_ex")
+            sql_conditions.append(
+                await folder_subtree_condition(
+                    project_name, folder_ids, "folder_ex.path"
+                )
+            )
 
         else:
             sql_conditions.append(
@@ -565,22 +624,17 @@ async def get_versions(
         or hero_or_latest_only
         or featured_only
     ):
-        sql_cte.append(
-            f"""
-            done_statuses AS MATERIALIZED (
-                SELECT name from project_{project_name}.statuses
-                WHERE data->>'state' = 'done'
-            )
-            """
-        )
+        sql_cte.append(done_statuses_cte(project_name))
 
         joins.for_output("lv", "ldv", "hv")
 
         sql_columns.extend(
             [
                 "hv.hero_version_id AS hero_version_id",
-                "lv IS NOT NULL AS is_latest",
-                "ldv IS NOT NULL AS is_latest_done",
+                # lv / ldv hold the id of the product's latest (done)
+                # version on every row of the product
+                "COALESCE(versions.id = lv.id, FALSE) AS is_latest",
+                "COALESCE(versions.id = ldv.id, FALSE) AS is_latest_done",
             ]
         )
 
@@ -616,25 +670,9 @@ async def get_versions(
         if not featured_only:
             return VersionsConnection()
 
-        coalesce_args = []
-        for flag in featured_only:
-            if flag == "hero":
-                joins.for_filter("hv")
-                coalesce_args.append("hv.id")
-            elif flag == "latestDone":
-                joins.for_filter("ldv")
-                coalesce_args.append("ldv.id")
-            elif flag == "latest":
-                joins.for_filter("lv")
-                coalesce_args.append("lv.id")
-            else:
-                raise BadRequestException(
-                    "Invalid featuredOnly value: "
-                    f"'{flag}'. Must be one of 'hero', 'latestDone', 'latest'."
-                )
-
-        # versions.id must equal whichever candidate wins by flag priority order
-        sql_conditions.append(f"versions.id = COALESCE({', '.join(coalesce_args)})")
+        aliases, featured_id = featured_version_id(featured_only)
+        joins.for_filter(*aliases)
+        sql_conditions.append(f"versions.id = {featured_id}")
 
     #
     # Filtering by links
@@ -711,11 +749,22 @@ async def get_versions(
         ):
             sql_conditions.append(cond)
 
+    if text_search:
+        cte, condition = await build_text_search(
+            info.context["user"],
+            project_name,
+            "version",
+            text_search,
+            text_search_scope,
+        )
+        sql_cte.append(cte)
+        sql_conditions.append(condition)
+
     #
     # Filter
     #
 
-    if filter:
+    if filter_query:
         column_whitelist = [
             "id",
             "version",
@@ -739,10 +788,8 @@ async def get_versions(
             "hero_version_id",
         ]
 
-        fdata = json.loads(filter)
-        fq = QueryFilter(**fdata)
         if fcond := build_filter(
-            fq,
+            filter_query,
             column_whitelist=column_whitelist,
             table_prefix="versions",
             column_map={
@@ -751,7 +798,7 @@ async def get_versions(
             },
         ):
             sql_conditions.append(fcond)
-            for column in filter_columns(fq):
+            for column in filter_columns(filter_query):
                 if source := FILTER_COLUMN_SOURCES.get(column):
                     joins.for_filter(source[1])
 
@@ -945,6 +992,10 @@ async def get_versions(
         if sort_key == "status":
             status_type_case = get_status_sort_case(project, "versions.status")
             columns.append(status_type_case)
+        elif sort_key == "folderType":
+            columns.append(get_folder_types_sort_case(project))
+        elif sort_key == "taskType":
+            columns.append(get_task_types_sort_case(project))
         elif sort_key == "path":
             columns.extend(["folder_ex.path", "products.name", "versions.version"])
         elif sort_key in SORT_OPTIONS:
@@ -952,6 +1003,11 @@ async def get_versions(
         elif sort_key.startswith("attrib."):
             attr_name = sort_key[7:]
             attr_case = await get_attrib_sort_case(attr_name, "versions.attrib")
+            columns.append(attr_case)
+        elif sort_key.startswith("folderAttrib."):
+            joins.for_sort("folder_ex")
+            attr_name = sort_key.removeprefix("folderAttrib.")
+            attr_case = await get_attrib_sort_case(attr_name, "folder_ex.attrib")
             columns.append(attr_case)
         else:
             raise ValueError(f"Invalid sort_by value: {sort_key}")
@@ -1011,10 +1067,7 @@ async def get_versions(
 
     if sql_cte:
         cte = ", ".join(sql_cte)
-        # RECURSIVE (harmless for the non-recursive CTEs here) is required
-        # when folder_ids+includeFolderChildren adds create_child_folder_ctes'
-        # self-referencing CTE.
-        cte = f"WITH RECURSIVE {cte}"
+        cte = f"WITH {cte}"
     else:
         cte = ""
 
@@ -1041,6 +1094,7 @@ async def get_versions(
             [
                 "products.product_base_type AS product_base_type",
                 "products.product_type AS product_type",
+                "replace(products.folder_id::text, '-', '') AS folder_id",
                 "folders.folder_type AS folder_type",
                 "tasks.task_type AS task_type",
             ]

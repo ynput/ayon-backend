@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from ayon_server.exceptions import BadRequestException
-from ayon_server.utils import json_dumps, json_loads
+from ayon_server.utils import EntityID, json_dumps, json_loads
 
 # Top-level non-nullable fields.
 # We don't need COALESCE for these.
@@ -33,6 +33,34 @@ def decode_cursor(cursor: str | None) -> list[Any]:
 
 def encode_cursor(decoded_cursor: list[Any]) -> str:
     return b64encode(json_dumps(decoded_cursor).encode()).decode()
+
+
+def encode_row_cursor(row_id: str) -> str:
+    """Return a cursor referring to a row by its ID instead of its sort values.
+
+    For rows whose values the user can't read. The resolver looks up
+    the sort values of the row when the cursor is used (`decode_row_cursor`).
+    """
+    return b64encode(json_dumps({"id": row_id}).encode()).decode()
+
+
+def decode_row_cursor(cursor: str | None) -> str | None:
+    """Return the row ID of a cursor created by `encode_row_cursor`.
+
+    Returns None for any other cursor.
+    """
+    if not cursor:
+        return None
+    try:
+        data = json_loads(b64decode(cursor).decode())
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return EntityID.parse(data.get("id"))
+    except ValueError:
+        raise BadRequestException("Invalid cursor")
 
 
 MAX_SORT_KEYS = 5
@@ -106,6 +134,8 @@ def create_pagination(
     after: str | None = None,
     last: int | None = None,
     before: str | None = None,
+    *,
+    skippable: bool = False,
 ) -> tuple[str, str, str]:
     """
     Generates a pagination SQL query for a GraphQL resolver.
@@ -115,6 +145,9 @@ def create_pagination(
     Columns are plain SQL expressions sorted in ascending order,
     or `SortColumn` items with their own direction.
     `last` reverses the whole ordering.
+
+    Set `skippable` when the resolver may drop rows after the query
+    (per-row access checks): twice the page is then fetched to make up for them.
 
     Returns a tuple of three strings: `ordering`, `conditions`, and `cursor`.
 
@@ -176,8 +209,12 @@ def create_pagination(
         if isinstance(val, (int, float)):
             cast = "numeric"
             sql_val = f"{val}::numeric"
-        elif isinstance(val, str) and re.match(
-            r"^\d{4}-\d{2}-\d{2}T[0-9:\.\+\-Z]+$", val
+        elif (
+            isinstance(val, str)
+            and re.match(r"^\d{4}-\d{2}-\d{2}T[0-9:\.\+\-Z]+$", val)
+            # Expression explicitly cast to text: never guess
+            # its type from the cursor value
+            and not ob.endswith("::text")
         ):
             cast = "timestamptz"
             sql_val = f"'{val}'::timestamptz"
@@ -200,7 +237,9 @@ def create_pagination(
 
     conditions = _cursor_conditions(cursor_keys)
 
-    limit = (first or last or 500) * 2
+    limit = first or last or 500
+    if skippable:
+        limit *= 2
 
     ordering = "ORDER BY " + ", ".join(ordering_arr) + f" LIMIT {limit}"
     cursor = ", ".join(cursor_arr)

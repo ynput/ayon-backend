@@ -1,3 +1,4 @@
+import os
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
@@ -6,6 +7,7 @@ from fastapi import Query
 from ayon_server.addons import AddonLibrary
 from ayon_server.api.dependencies import AllowGuests, CurrentUser
 from ayon_server.api.responses import EmptyResponse
+from ayon_server.config import get_addons_dir
 from ayon_server.entities import UserEntity
 from ayon_server.events import EventStream
 from ayon_server.exceptions import (
@@ -319,6 +321,11 @@ async def _update_bundle(
                 try:
                     AddonLibrary.addon(addon_name, addon_version)
                 except NotFoundException:
+                    # Installed, but this server has not loaded it yet
+                    if (d := get_addons_dir()) and os.path.isdir(
+                        os.path.join(d, addon_name, addon_version)
+                    ):
+                        continue
                     logger.warning(
                         f"Addon {addon_name} version {addon_version} does not exist, "
                         f"removing from bundle {bundle_name}"
@@ -440,6 +447,7 @@ async def _update_bundle(
                 # so only reject actual version changes of non-server addons.
                 if (
                     not bundle.is_dev
+                    and not force
                     and not is_server
                     and addons.get(addon_name) != addon_version
                 ):
@@ -530,19 +538,27 @@ async def _update_bundle(
         # Server addon settings migration walks all project schemas,
         # so it runs after the commit to avoid holding the bundle locks.
         settings_events: list[dict[str, Any]] = []
+        variants = []
         if bundle.is_production:
-            for addon_name, previous_version, new_version in server_bundle_migrations:
-                if not (previous_version and new_version):
-                    continue
+            variants.append("production")
+        if bundle.is_staging:
+            variants.append("staging")
+
+        for addon_name, previous_version, new_version in server_bundle_migrations:
+            if not (previous_version and new_version):
+                continue
+            for variant in variants:
                 try:
                     settings_events += await migrate_server_addon_settings(
                         addon_name,
                         previous_version,
                         new_version,
+                        source_variant=variant,
+                        target_variant=variant,
                     )
                 except Exception:
                     log_traceback(
-                        f"Unable to migrate {addon_name} settings "
+                        f"Unable to migrate {addon_name} {variant} settings "
                         f"from {previous_version} to {new_version}"
                     )
 
@@ -591,7 +607,13 @@ async def update_bundle(
         title="Request build",
         description="Build dependency packages for selected platforms",
     ),
-    force: bool = Query(False, description="Force creation of bundle"),
+    force: bool = Query(
+        False,
+        description=(
+            "Skip compatibility validation and allow client addon changes "
+            "also on non-development bundles"
+        ),
+    ),
 ) -> EmptyResponse:
     if not user.is_admin:
         raise ForbiddenException("Only admins can patch bundles")

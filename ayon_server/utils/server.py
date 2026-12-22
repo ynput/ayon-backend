@@ -1,8 +1,13 @@
 import contextlib
 import ipaddress
+from collections.abc import Iterable
 from urllib.parse import urlparse
 
 from fastapi import Request
+
+from ayon_server.config import ayonconfig
+
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
 def is_internal_ip(ip: str) -> bool:
@@ -17,12 +22,33 @@ def is_internal_ip(ip: str) -> bool:
     return False
 
 
+def parse_ip_ranges(items: Iterable[str]) -> list[IPNetwork]:
+    """Parse IP ranges in CIDR notation (validated by the server config)"""
+    return [ipaddress.ip_network(item, strict=False) for item in items]
+
+
+def is_same_ip_range(ip1: str, ip2: str, ranges: list[IPNetwork]) -> bool:
+    """Check if both IP addresses are inside the same range"""
+    try:
+        addr1 = ipaddress.ip_address(ip1)
+        addr2 = ipaddress.ip_address(ip2)
+    except ValueError:
+        return False
+    return any(addr1 in r and addr2 in r for r in ranges)
+
+
 def get_real_ip_from_request(request: Request) -> str:
     """Get the real client IP address from the request, considering possible proxies."""
     if request.client is None:
         return "0.0.0.0"
-    xff = request.headers.get("x-forwarded-for", request.client.host)
-    return xff.split(",")[0].strip()
+    hops = ayonconfig.trusted_proxy_hops
+    xff = request.headers.get("x-forwarded-for")
+    if not hops or not xff:
+        return request.client.host
+    # Each proxy appends the address it got the request from, so only the
+    # last `hops` entries are trustworthy. Anything before is set by the client.
+    entries = [ip.strip() for ip in xff.split(",")]
+    return entries[-hops] if hops <= len(entries) else entries[0]
 
 
 def server_url_from_request(request: Request) -> str:
