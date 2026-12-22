@@ -8,11 +8,18 @@ all necessary references to other entities and users.
 __all__ = ["create_activity"]
 
 import datetime
+from functools import partial
 from typing import Any
 
 from ayon_server.activities.activity_categories import ActivityCategories
+from ayon_server.activities.inbox import (
+    ActivityNotification,
+    dispatch_inbox_messages,
+    route_notification,
+)
 from ayon_server.activities.models import (
     DO_NOT_TRACK_ACTIVITIES,
+    ActivityOrigin,
     ActivityReferenceModel,
     ActivityType,
 )
@@ -107,7 +114,7 @@ async def create_activity(
 
     # Origin object (for displaying in mentions etc)
 
-    origin = {
+    origin: ActivityOrigin = {
         "type": entity_type,
         "id": entity_id,
         "name": entity.name,
@@ -167,6 +174,7 @@ async def create_activity(
             data["authorFullName"] = user.attrib.fullName
 
     references.update(await extract_mentions(body, project_name))
+    roles: dict[str, str] = {}
     if activity_type not in ["watch", "attrib.change"]:
         # We don't need to collect additional references for watch activities
         # As they only apply to the entity itself
@@ -185,11 +193,16 @@ async def create_activity(
 
         # Add related entities references
         try:
-            references.update(await get_references_from_entity(entity))
+            related = await get_references_from_entity(entity)
         except Postgres.UndefinedTableError as e:
             raise NotFoundException(
                 f"Unable to get references. Project {project_name} no longer exists"
             ) from e
+        references.update(related)
+        # A user has one reference: a mention or watching wins over the relation
+        for ref in related:
+            if ref.entity_type == "user" and ref.entity_name and ref.data.get("role"):
+                roles[ref.entity_name] = ref.data["role"]
 
     #
     # Create the activity
@@ -204,6 +217,39 @@ async def create_activity(
 
     if files is not None:
         data["files"] = await process_activity_files(project_name, files)
+
+    #
+    # How the users are notified: decided now, kept on their references
+    #
+
+    user_references = {
+        ref.entity_name: ref.reference_type
+        for ref in references
+        if ref.entity_type == "user"
+        and ref.entity_name
+        and ref.reference_type != "author"
+    }
+    routes = (
+        await route_notification(
+            ActivityNotification(
+                project_name=project_name,
+                activity_id=activity_id,
+                activity_type=activity_type,
+                author=user_name,
+                recipients=user_references,
+                roles={n: r for n, r in roles.items() if n in user_references},
+                origin=origin,
+            )
+        )
+        if user_references
+        else {}
+    )
+    for ref in references:
+        if ref.entity_type != "user" or ref.reference_type == "author":
+            continue
+        route = routes.get(ref.entity_name or "")
+        if route is not None and route.important is not None:
+            ref.data["important"] = route.important
 
     query = f"""
         INSERT INTO project_{project_name}.activities
@@ -346,8 +392,7 @@ async def create_activity(
 
             # Send inbox notifications
 
-            notify_important: list[str] = []
-            notify_normal: list[str] = []
+            recipients: dict[str, str] = {}
             _prj: ProjectEntity | None = None
             for ref in references:
                 if ref.entity_type != "user":
@@ -382,35 +427,24 @@ async def create_activity(
                         # )
                         continue
 
-                if (
-                    ref.reference_type in ["mention", "watching"]
-                    and activity_type != "status.change"
-                ):
-                    notify_important.append(ref.entity_name)
-                elif ref.entity_name not in notify_important:
-                    notify_normal.append(ref.entity_name)
+                recipients[ref.entity_name] = ref.reference_type
 
-            notify_description = body.split("\n")[0]
-            inbox_summary = {"activityId": activity_id, "activityType": activity_type}
-            if notify_important:
-                await EventStream.dispatch(
-                    "inbox.message",
-                    project=project_name,
-                    description=notify_description,
-                    summary={**inbox_summary, "isImportant": True},
-                    recipients=notify_important,
-                    store=False,
-                    user=user_name,
-                )
-            if notify_normal:
-                await EventStream.dispatch(
-                    "inbox.message",
-                    project=project_name,
-                    description=notify_description,
-                    summary={**inbox_summary, "isImportant": False},
-                    recipients=notify_normal,
-                    store=False,
-                    user=user_name,
+            if recipients:
+                # We may be inside the transaction of the caller (operations):
+                # tell the recipients when everything is committed.
+                await Postgres.on_commit(
+                    partial(
+                        dispatch_inbox_messages,
+                        project_name=project_name,
+                        activity_id=activity_id,
+                        activity_type=activity_type,
+                        body=body,
+                        recipients=recipients,
+                        routes=routes,
+                        origin=origin,
+                        parents=data.get("parents") or [],
+                        user_name=user_name,
+                    )
                 )
 
     return activity_id

@@ -1,5 +1,5 @@
 import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from ayon_server.types import Field, OPModel
 from ayon_server.utils import create_uuid
@@ -39,6 +39,19 @@ ReferencedEntityType = Literal[
 ]
 
 EntityLinkTuple = tuple[ReferencedEntityType, str]
+
+
+class ActivityOrigin(TypedDict):
+    """An entity as an activity describes it: the entity it is on
+    (`data.origin`) and each of that entity's parents (`data.parents`)."""
+
+    type: str
+    id: str
+    name: str
+    subtype: NotRequired[str | None]
+    """Task type, folder type or product type"""
+    label: NotRequired[str | None]
+
 
 # For the following activities activity.* events are not created
 # since they already originate from events. We only send the event
