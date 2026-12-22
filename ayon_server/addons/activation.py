@@ -32,6 +32,9 @@ _state: dict[AddonKey, list[str] | None] = {}
 # Addon versions whose last hook call failed (to log the traceback just once)
 _failing: set[AddonKey] = set()
 
+# Hot-loaded addon versions, which are in the library, but not set up yet
+initializing: set[AddonKey] = set()
+
 
 async def _get_addon_variants() -> dict[AddonKey, list[str]]:
     result: dict[AddonKey, list[str]] = {}
@@ -66,6 +69,9 @@ async def sync_addon_activation(event: "EventModel | None" = None) -> None:
                 if variants:
                     new_state[key] = variants
                 continue
+
+            if key in initializing:
+                continue  # synced again when loaded
 
             try:
                 addon = AddonLibrary.addon(addon_name, addon_version)

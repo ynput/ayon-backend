@@ -200,6 +200,8 @@ class BaseServerAddon:
         `variants` is the sorted list of variants whose bundles contain this
         addon version: "production", "staging" and names of dev bundles.
         An empty list means the addon version is not used in any of them.
+        Project bundles are not included, so a version with an empty list
+        may still be used by a project.
 
         It is called for every loaded addon version on server start
         (after setup), and then whenever the variants change.
@@ -348,8 +350,13 @@ class BaseServerAddon:
         as_version: str | None = None,
         *,
         settings_cache: AddonSettingsCache | None = None,
+        strict: bool = False,
     ) -> dict[str, Any]:
-        """Load the studio overrides from the database."""
+        """Load the studio overrides from the database.
+
+        When they cannot be converted to `as_version`, return no overrides,
+        or raise if `strict` is set.
+        """
 
         data = {}
         if settings_cache and settings_cache.studio is not None:
@@ -375,8 +382,11 @@ class BaseServerAddon:
                 return await target_addon.convert_settings_overrides(
                     self.version, overrides=data
                 )
-            except Exception:
-                log_traceback(f"Unable to migrate {self} settings to {as_version}")
+            except Exception as e:
+                msg = f"Unable to migrate {self} settings to {as_version}"
+                log_traceback(msg)
+                if strict and data:  # nothing is lost without data
+                    raise AyonException(f"{msg}: {e}") from e
                 return {}
 
         return data
@@ -388,8 +398,12 @@ class BaseServerAddon:
         as_version: str | None = None,
         *,
         settings_cache: AddonSettingsCache | None = None,
+        strict: bool = False,
     ) -> dict[str, Any]:
-        """Load the project overrides from the database."""
+        """Load the project overrides from the database.
+
+        See get_studio_overrides for `strict`.
+        """
 
         data = {}
         if settings_cache and settings_cache.project is not None:
@@ -432,8 +446,11 @@ class BaseServerAddon:
                     overrides=data,
                     **kw,
                 )
-            except Exception:
-                log_traceback(f"Unable to migrate {self} settings to {as_version}")
+            except Exception as e:
+                msg = f"Unable to migrate {self} settings to {as_version}"
+                log_traceback(msg)
+                if strict and data:  # nothing is lost without data
+                    raise AyonException(f"{msg}: {e}") from e
                 return {}
 
         return data
@@ -445,8 +462,13 @@ class BaseServerAddon:
         site_id: str,
         as_version: str | None = None,
         settings_cache: AddonSettingsCache | None = None,
+        *,
+        strict: bool = False,
     ) -> dict[str, Any]:
-        """Load the site overrides from the database."""
+        """Load the site overrides from the database.
+
+        See get_studio_overrides for `strict`.
+        """
         data = {}
         if settings_cache and settings_cache.project_site is not None:
             data = settings_cache.project_site or {}
@@ -477,8 +499,11 @@ class BaseServerAddon:
                 return await target_addon.convert_settings_overrides(
                     self.version, overrides=data
                 )
-            except Exception:
-                log_traceback(f"Unable to migrate {self} settings to {as_version}")
+            except Exception as e:
+                msg = f"Unable to migrate {self} settings to {as_version}"
+                log_traceback(msg)
+                if strict and data:  # nothing is lost without data
+                    raise AyonException(f"{msg}: {e}") from e
                 return {}
         return data
 

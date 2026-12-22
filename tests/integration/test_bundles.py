@@ -188,3 +188,81 @@ def test_archived_dev_bundle_is_not_active(run) -> None:
 
     with pytest.raises(Rollback):
         run(main())
+
+
+def test_failed_conversion_keeps_settings(run) -> None:
+    from ayon_server.addons.addon import BaseServerAddon
+    from ayon_server.exceptions import AyonException
+    from ayon_server.helpers.migrate_addon_settings import migrate_addon_settings
+
+    class Addon(BaseServerAddon):
+        def __init__(self, version: str) -> None:
+            self.name = ADDON
+            self.version = version
+            self.definition = definition
+
+        async def convert_settings_overrides(self, *args: Any, **kwargs: Any) -> Any:
+            raise KeyError("boom")
+
+    definition: Any = SimpleNamespace(name=ADDON)
+    source, target = Addon("1.0.0"), Addon("1.1.0")
+    definition.get = {"1.0.0": source, "1.1.0": target}.get
+
+    async def main() -> None:
+        async with Postgres.transaction():
+            # Nothing to convert, nothing to lose
+            await migrate_addon_settings(source, target, with_projects=False)
+
+            await Postgres.execute(
+                """
+                INSERT INTO settings (addon_name, addon_version, variant, data)
+                VALUES ($1, '1.0.0', 'production', '{"a": 1}'::jsonb),
+                       ($1, '1.1.0', 'production', '{"b": 1}'::jsonb)
+                """,
+                ADDON,
+            )
+            # Settings pages still fall back to the defaults
+            assert await source.get_studio_overrides(as_version="1.1.0") == {}
+
+            with pytest.raises(AyonException, match="boom"):
+                await migrate_addon_settings(source, target, with_projects=False)
+            res = await Postgres.fetch(
+                "SELECT data FROM settings WHERE addon_name = $1"
+                " AND addon_version = '1.1.0'",
+                ADDON,
+            )
+            assert [r["data"] for r in res] == [{"b": 1}]
+            raise Rollback
+
+    with pytest.raises(Rollback):
+        run(main())
+
+
+def test_settings_migration_blocks_project_deletion(
+    run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ayon_server.helpers import migrate_addon_settings as module
+    from ayon_server.helpers.project_list import PROJECT_SCHEMAS_LOCK
+
+    locked: list[bool] = []
+
+    async def no_overrides(**kwargs: Any) -> dict[str, Any]:
+        return {}
+
+    async def project_list() -> list[Any]:
+        # Project deletion takes the exclusive lock, using another connection
+        async with Postgres.transaction(force_new=True) as conn:
+            locked.append(
+                not await conn.fetchval(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                    PROJECT_SCHEMAS_LOCK,
+                )
+            )
+        return []
+
+    monkeypatch.setattr(module, "get_project_list", project_list)
+    addon: Any = SimpleNamespace(
+        name=ADDON, version="1.0.0", get_studio_overrides=no_overrides
+    )
+    run(module.migrate_addon_settings(addon, addon))
+    assert locked == [True]

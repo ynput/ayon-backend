@@ -6,7 +6,11 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from ayon_server.addons import AddonLibrary, BaseServerAddon
-from ayon_server.addons.activation import init_addon_activation, sync_addon_activation
+from ayon_server.addons.activation import (
+    init_addon_activation,
+    initializing,
+    sync_addon_activation,
+)
 from ayon_server.api.frontend import init_frontend
 from ayon_server.api.messaging import messaging
 from ayon_server.api.readiness import set_ready
@@ -143,6 +147,7 @@ async def load_addon_version(
         if (addon := AddonLibrary.load_version(addon_name, version_name)) is None:
             return
         version_name = addon.version
+        initializing.add((addon_name, version_name))
         for hook in ("pre_setup", "setup"):
             assert not addon.restart_requested, f"Restart requested before {hook}"
             await maybe_run_async(getattr(addon, hook))
@@ -157,6 +162,7 @@ async def load_addon_version(
         AddonLibrary.unload_addon(addon_name, version_name, reason=reason)
         raise
     finally:
+        initializing.discard((addon_name, version_name))
         await AddonLibrary.clear_addon_list_cache()  # lists broken versions too
 
 
