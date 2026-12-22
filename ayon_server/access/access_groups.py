@@ -1,3 +1,4 @@
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 from ayon_server.access.permissions import (
@@ -8,7 +9,11 @@ from ayon_server.access.permissions import (
     FolderAccessList,
     Permissions,
 )
-from ayon_server.helpers.project_list import get_project_list
+from ayon_server.helpers.project_list import (
+    PROJECT_SCHEMAS_LOCK,
+    get_project_list,
+    project_schema_exists,
+)
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import logger
 from ayon_server.types import normalize_to_dict
@@ -19,51 +24,77 @@ if TYPE_CHECKING:
 
 class AccessGroups:
     access_groups: dict[tuple[str, str], Permissions] = {}
+    _update_lock = asyncio.Lock()
 
     @classmethod
     async def load(cls) -> None:
-        cls.access_groups = {}
-        async for row in Postgres.iterate(
-            "SELECT name, data FROM public.access_groups"
-        ):
-            cls.add_access_group(
-                row["name"],
-                "_",
-                Permissions.from_record(row["data"]),
-            )
-
-        project_list = await get_project_list()
-        for project in project_list:
-            project_name = project.name
+        groups: dict[tuple[str, str], Permissions] = {}
+        async with cls._update_lock, Postgres.transaction():
+            await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK, shared=True)
             async for row in Postgres.iterate(
-                f"SELECT name, data FROM project_{project_name}.access_groups"
+                "SELECT name, data FROM public.access_groups"
             ):
-                cls.add_access_group(
-                    row["name"],
-                    project_name,
-                    Permissions.from_record(row["data"]),
-                )
+                groups[(row["name"], "_")] = Permissions.from_record(row["data"])
+
+            project_list = await get_project_list(force_load=True)
+            for project in project_list:
+                project_name = project.name
+                async for row in Postgres.iterate(
+                    f"SELECT name, data FROM project_{project_name}.access_groups"
+                ):
+                    groups[(row["name"], project_name)] = Permissions.from_record(
+                        row["data"]
+                    )
+            cls.access_groups = groups
 
     @classmethod
     async def update_hook(cls, event: "EventModel") -> None:
-        if event.topic == "access_group.deleted":
-            cls.access_groups.pop((event.summary["name"], event.project or "_"), None)
-            logger.trace(f"Deleted access group {event.summary['name']}")
+        if event.topic not in (
+            "access_group.deleted",
+            "access_group.updated",
+            "entity.project.renamed",
+            "entity.project_skeleton.renamed",
+        ):
             return
-        if event.topic != "access_group.updated":
-            return
-        schema = "public" if not event.project else f"project_{event.project}"
-        name = event.summary["name"]
-        query = f"SELECT data FROM {schema}.access_groups WHERE name = $1"
-        res = await Postgres.fetchrow(query, name)
-        if not res:
-            logger.warning(f"Unable to update access group {name}: not found")
-            return
-        cls.access_groups[(name, event.project or "_")] = Permissions.from_record(
-            res["data"]
-        )
-        suffix = f" for project {event.project}" if event.project else ""
-        logger.debug(f"Updated access group {name}{suffix}")
+        async with cls._update_lock, Postgres.transaction():
+            await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK, shared=True)
+            groups = cls.access_groups.copy()
+            if event.topic.startswith("entity."):
+                projects = {event.payload["oldValue"], event.payload["newValue"]}
+                for project in projects:
+                    groups = {
+                        key: value for key, value in groups.items() if key[1] != project
+                    }
+                    if not await project_schema_exists(project):
+                        continue
+                    async for row in Postgres.iterate(
+                        f"SELECT name, data FROM project_{project}.access_groups"
+                    ):
+                        groups[(row["name"], project)] = Permissions.from_record(
+                            row["data"]
+                        )
+                cls.access_groups = groups
+                return
+
+            name = event.summary["name"]
+            projects = {event.project or "_"}
+            if event.topic == "access_group.deleted" and not event.project:
+                projects.update(project for group, project in groups if group == name)
+            for project in projects:
+                key = (name, project)
+                if project != "_" and not await project_schema_exists(project):
+                    groups.pop(key, None)
+                    continue
+                schema = "public" if project == "_" else f"project_{project}"
+                res = await Postgres.fetchrow(
+                    f"SELECT data FROM {schema}.access_groups WHERE name = $1", name
+                )
+                if res:
+                    groups[key] = Permissions.from_record(res["data"])
+                else:
+                    groups.pop(key, None)
+            cls.access_groups = groups
+            logger.debug(f"Refreshed access group {name}")
 
     @classmethod
     def add_access_group(

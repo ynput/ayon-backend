@@ -97,7 +97,7 @@ async def post_project_activity(
         if list_guest_category not in writable_categories:
             raise ForbiddenException("You cannot use this activity category")
 
-    elif not user.is_manager:
+    elif not (user.is_manager or user.is_project_manager(project_name)):
         # Normal users - can comment only with their writable categories
         # or without category (default)
 

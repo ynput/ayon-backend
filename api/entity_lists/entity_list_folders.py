@@ -130,6 +130,7 @@ async def update_entity_list_folder(
     folder_id: FolderID,
     payload: EntityListFolderPatchModel,
 ) -> EmptyResponse:
+    """Update a list folder as its owner or a global/scoped project manager."""
     async with Postgres.transaction():
         await Postgres.set_project_schema(project_name)
         res = await Postgres.fetchrow(
@@ -140,7 +141,9 @@ async def update_entity_list_folder(
         if not res:
             raise NotFoundException("Entity list folder not found")
 
-        if not user.is_manager and res["owner"] != user.name:
+        if res["owner"] != user.name and not (
+            user.is_manager or user.is_project_manager(project_name)
+        ):
             raise ForbiddenException("Only owner or manager can update this folder")
 
         payload_dict = payload.model_dump(exclude_unset=True)
@@ -177,6 +180,7 @@ async def delete_entity_list_folder(
     project_name: ProjectName,
     folder_id: FolderID,
 ) -> EmptyResponse:
+    """Delete a list folder as its owner or a global/scoped project manager."""
     async with Postgres.transaction():
         await Postgres.set_project_schema(project_name)
         res = await Postgres.fetchrow(
@@ -186,7 +190,9 @@ async def delete_entity_list_folder(
         if not res:
             raise NotFoundException("Entity list folder not found")
 
-        if not user.is_manager and res["owner"] != user.name:
+        if res["owner"] != user.name and not (
+            user.is_manager or user.is_project_manager(project_name)
+        ):
             raise ForbiddenException("Only owner or manager can delete this folder")
 
         await Postgres.execute(

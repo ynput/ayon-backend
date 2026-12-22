@@ -204,17 +204,18 @@ async def get_access_limits(
 
     Folder access as in the resolvers, tasks hidden by `show_sibling_tasks`,
     comment categories as in the activities resolver and readable attributes
-    as in `graphql.utils.process_attrib_data`. No user = no limits.
+    as in `graphql.utils.process_attrib_data`. Global and scoped project managers,
+    and calls without a user, have no limits.
     """
     # Imported here: the access modules import the entities
     from ayon_server.access.task_access import FullAccess, create_task_acl
     from ayon_server.access.utils import folder_access_list
     from ayon_server.activities.activity_categories import ActivityCategories
 
-    if user is None or user.is_manager:
+    if user is None or user.is_manager or user.is_project_manager(project_name):
         return {}
+
     if user.is_guest:
-        # Guests see entities through entity lists only
         raise ForbiddenException("Guests cannot use text search")
 
     # Access lists hold SQL array literal items (quoted), the query takes values

@@ -182,7 +182,9 @@ class BaseEntity(Generic[ModelT]):
                 if not user.is_developer and "developerMode" in pattr:
                     patch_data.attrib.developerMode = None  # type: ignore
 
-                if perms.attrib_write.enabled:
+                if perms.attrib_write.enabled and not (
+                    self.project_name and user.is_project_manager(self.project_name)
+                ):
                     writable_attrs = (
                         perms.attrib_write.attributes
                         + ALWAYS_WRITABLE_ATTRS

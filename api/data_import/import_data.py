@@ -130,7 +130,7 @@ async def upload_file(
     used in the import endpoint to process the file.
 
     Args:
-        user: Current authenticated user (must be a manager)
+        user: Current authenticated user
         request: HTTP request containing the CSV file
         csv: bytes of csv file from body
         ttl: Optional time-to-live in seconds for the uploaded file.
@@ -188,7 +188,8 @@ async def import_data(
 
     Args:
         import_type: Type of entity to import (user, folder, task, hierarchy)
-        user: Current authenticated user (must be a manager)
+        user: Current authenticated user; project managers bypass project write
+            restrictions, while user imports require an admin.
         file_id: ID of the uploaded CSV file in Redis
         column_mapping: List of column mappings (source -> target)
         existing_strategy: How to handle existing items (skip, update, fail)
@@ -222,7 +223,7 @@ async def import_data(
     if project_name is not None:
         project_name = await normalize_project_name(project_name)
 
-        if not user.is_manager:
+        if not (user.is_manager or user.is_project_manager(project_name)):
             permissions = user.permissions(project_name=project_name)
             # If either create or attrib_write permission check is enabled,
             # raise ForbiddenException to prevent import. User has to have
@@ -958,7 +959,9 @@ class _CommentChecker:
         self._categories = {
             category["name"].lower(): category["name"] for category in categories
         }
-        if not self.user.is_manager:
+        if not (
+            self.user.is_manager or self.user.is_project_manager(self.project_name)
+        ):
             project = await ProjectEntity.load(self.project_name)
             self._writable = set(
                 await ActivityCategories.get_accessible_categories(

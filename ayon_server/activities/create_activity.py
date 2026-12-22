@@ -83,6 +83,7 @@ async def create_activity(
         and activity_type in restricted_activity_types
         and not user.is_manager
         and not user.is_guest  # guest permissions are checked in the endpoint
+        and not user.is_project_manager(entity.project_name)
     ):
         # Check if the user can create enity activities for the given entity
 

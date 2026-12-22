@@ -317,7 +317,7 @@ async def get_products(
     #
 
     user = info.context["user"]
-    if not user.is_manager:
+    if not (user.is_manager or user.is_project_manager(project_name)):
         access_list = await create_folder_access_list(root, info)
         if access_list is not None:
             sql_conditions.append(

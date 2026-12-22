@@ -127,6 +127,7 @@ async def folder_access_list(
 ) -> list[str] | None:
     """Return a list of paths user has access to
 
+    Global and scoped project managers have unrestricted folder access.
     Result is either a list of strings or None,
     if there's no access limit, so if the result is not none,
     user has access to all folders in the list.
@@ -148,7 +149,7 @@ async def folder_access_list(
     use AccessChecker class.
     """
 
-    if user.is_manager:
+    if user.is_manager or user.is_project_manager(project_name):
         return None
 
     if user.path_access_cache is None:
@@ -229,7 +230,7 @@ async def ensure_entity_access(
     if entity_id is None and entity_type == "folder":
         # creating root folder is allowed if user has
         # no permission limit
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(project_name):
             return True
 
         perms = user.permissions(project_name)
