@@ -108,6 +108,9 @@ async def invalidate_hierarchy_cache(project_name: str) -> None:
 
 
 async def rebuild_hierarchy_cache(project_name: str) -> list[dict[str, Any]]:
+    # ayon_server.entities imports this module
+    from ayon_server.entities.core.attrib import attribute_library
+
     start_time = time.monotonic()
     generation = await Redis.get("project-folders-gen", project_name)
 
@@ -146,8 +149,17 @@ async def rebuild_hierarchy_cache(project_name: str) -> list[dict[str, Any]]:
             if row["parent_id"] is not None:
                 ids_with_children.add(row["parent_id"])
 
+    # Attributes, which folders do not inherit, have their own value or the
+    # default (as in resolve_attrib), not a stale inherited value.
+    # A changed default drops the cache (see apply_attribute_changes).
+    defaults = attribute_library.not_inherited_defaults("folder")
     for folder in result:
         folder["hasChildren"] = folder["id"] in ids_with_children
+        if defaults:
+            attrib, own = folder["attrib"], folder["ownAttrib"]
+            for k, v in defaults.items():
+                if k not in own or attrib.get(k) is None:
+                    attrib[k] = v
 
     no_attrib = [
         {k: v for k, v in folder.items() if k not in NO_ATTRIB_KEYS}
