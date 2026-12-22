@@ -79,7 +79,7 @@ def dispatched(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     )
     monkeypatch.setattr(migration, "migrate_addon_settings", migrate_addon_settings)
 
-    monkeypatch.setattr(migration, "_dispatch_events", dispatch_events)
+    monkeypatch.setattr(migration, "dispatch_settings_events", dispatch_events)
     monkeypatch.setattr(migration, "create_background_task", run_in_background)
     return events
 
