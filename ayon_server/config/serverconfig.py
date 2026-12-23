@@ -13,12 +13,7 @@ from .ayonconfig import ayonconfig
 
 
 def get_frontend_flags_enum() -> list[EnumItem]:
-    return [
-        EnumItem(
-            value="enable-legacy-version-browser",
-            label="Enable legacy version browser page",
-        ),
-    ]
+    return []
 
 
 class CustomizationModel(BaseSettingsModel):
@@ -58,6 +53,7 @@ class CustomizationModel(BaseSettingsModel):
             default_factory=list,
             enum_resolver=get_frontend_flags_enum,
             widget="switchbox",
+            scope=[],  # hidden while there are no flags to offer
         ),
     ]
 
