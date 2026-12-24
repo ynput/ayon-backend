@@ -92,8 +92,8 @@ INVITATION_RANK = (
 # The license is sorted by its label, see get_user_sort_expressions
 SORT_OPTIONS: dict[str, list[str]] = {
     "name": ["users.name"],
-    "fullName": ["users.attrib->>'fullName'"],
-    "email": ["users.attrib->>'email'"],
+    "fullName": ["(users.attrib->>'fullName')::text"],
+    "email": ["(users.attrib->>'email')::text"],
     "userPool": [],
     # Inactive users follow the active ones of the same level
     "accessLevel": [ACCESS_LEVEL_RANK, "((NOT users.active)::integer)"],
@@ -184,6 +184,13 @@ FILTER_OPERATORS: dict[str, set[str]] = {
 }
 
 
+# The other operators compare with a list
+SCALAR_OPERATORS: dict[str, set[str]] = {
+    "text": FILTER_OPERATORS["text"] - {"in", "notin"},
+    "list": {"includes", "excludes"},
+}
+
+
 def _validate_condition(condition: QueryCondition, is_manager: bool) -> None:
     key = ".".join(create_path_from_key(condition.key))
     field = FILTER_FIELDS.get(key)
@@ -202,8 +209,11 @@ def _validate_condition(condition: QueryCondition, is_manager: bool) -> None:
         is_valid = isinstance(value, bool)
     elif isinstance(value, list):
         is_valid = all(isinstance(v, str) for v in value)
+        if operator in ("eq", "ne"):
+            # tells whether a list is empty
+            is_valid = field.type == "list" and not value
     else:
-        is_valid = isinstance(value, str)
+        is_valid = isinstance(value, str) and operator in SCALAR_OPERATORS[field.type]
     if not is_valid:
         raise BadRequestException(f"Invalid filter value for {condition.key}")
 

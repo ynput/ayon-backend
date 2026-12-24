@@ -55,7 +55,8 @@ USERS: dict[str, tuple[bool, dict[str, Any], dict[str, Any]]] = {
         },
     ),
     "eve": (True, {}, {"defaultAccessGroups": None, "accessGroups": None}),
-    "svc": (True, {}, {"isService": True}),
+    # a name that looks like a timestamp must not turn the others into ones
+    "svc": (True, {"fullName": "2026-01-01T00:00:00Z"}, {"isService": True}),
     "sup": (True, {}, {"isSupport": True}),
 }
 
@@ -149,7 +150,7 @@ def _filter(*conditions: tuple[Any, ...], operator: str = "and") -> str:
         (("name", "in", []), []),
         (("attrib.fullName", "like", "%o'n%"), ["ada"]),
         (("attrib.fullName", "contains", "100%"), ["bob"]),
-        (("attrib.fullName", "isnull"), ["dan", "eve", "svc"]),
+        (("attrib.fullName", "isnull"), ["dan", "eve"]),
         (("attrib.email", "endswith", "@example.com"), ["ada", "bob", "dan"]),
         (("active", "eq", True), ["ada", "bob", "dan", "eve", "svc"]),
         (("active", "eq", False), ["cyd"]),
@@ -222,19 +223,23 @@ SORTINGS = {
     "active": ["cyd", "ada", "bob", "dan", "eve", "svc"],
     "-active": ["ada", "bob", "dan", "eve", "svc", "cyd"],
     "invitation": ["ada", "eve", "svc", "dan", "cyd", "bob"],
-    "-fullName": ["dan", "eve", "svc", "cyd", "bob", "ada"],
+    "fullName": ["svc", "ada", "bob", "cyd", "dan", "eve"],
+    "-fullName": ["dan", "eve", "cyd", "bob", "ada", "svc"],
     "email": ["ada", "bob", "dan", "cyd", "eve", "svc"],
 }
 
 
+@pytest.mark.parametrize("page_size", [1, 2])
 @pytest.mark.parametrize("sort_by, expected", SORTINGS.items())
-def test_sort_and_page(run: Any, sort_by: str, expected: list[str]) -> None:
+def test_sort_and_page(
+    run: Any, sort_by: str, expected: list[str], page_size: int
+) -> None:
     assert run(_names(sort_by=[sort_by])) == expected
 
     names: list[str] = []
     after = None
-    for _ in range(len(expected)):
-        page = run(_get(sort_by=[sort_by], first=2, after=after))
+    for _ in range(len(expected) + 1):
+        page = run(_get(sort_by=[sort_by], first=page_size, after=after))
         names.extend(edge.node.name.removeprefix(PREFIX) for edge in page.edges)
         if not page.page_info.has_next_page:
             break
