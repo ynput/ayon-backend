@@ -13,6 +13,7 @@ from ayon_server.auth.models import LoginResponseModel
 from ayon_server.auth.session import Session
 from ayon_server.config.serverconfig import get_server_config
 from ayon_server.entities import UserEntity
+from ayon_server.entities.user import INVITE_TTL
 from ayon_server.exceptions import ForbiddenException
 from ayon_server.helpers.email import EmailTemplate
 from ayon_server.helpers.server_url import get_server_url
@@ -22,8 +23,6 @@ from ayon_server.types import Field, OPModel
 from ayon_server.utils.server import server_url_from_request
 
 from .router import router
-
-TOKEN_TTL = 3600 * 24 * 7  # 7 days
 
 
 class InviteUserRequest(OPModel):
@@ -122,7 +121,7 @@ async def accept_invite(
     invite_request = user_data.get("inviteRequest", {})
     invite_request_time = invite_request.get("time") or 0
 
-    if time.time() - invite_request_time > TOKEN_TTL:
+    if time.time() - invite_request_time > INVITE_TTL:
         raise ForbiddenException(ERROR_MESSAGE)
 
     if payload.password is None:

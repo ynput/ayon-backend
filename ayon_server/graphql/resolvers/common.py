@@ -84,10 +84,10 @@ def argdesc(
     )
 
 
-def sortdesc(sort_options: dict[str, str]) -> StrawberryArgumentAnnotation:
+def sortdesc(sort_options: Iterable[str]) -> StrawberryArgumentAnnotation:
     """Return a textual description for sorting argument"""
     description = (
-        f"Sort by one or more of {', '.join(sort_options.keys())}. "
+        f"Sort by one or more of {', '.join(sort_options)}. "
         "Multiple keys are applied in order of precedence. "
         "Prefix a key with '-' to sort it in descending order. "
         "A single string is accepted as well."

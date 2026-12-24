@@ -32,6 +32,12 @@ from ayon_server.graphql.resolvers.pagination import (
     sort_columns,
     with_tiebreakers,
 )
+from ayon_server.graphql.resolvers.user_fields import (
+    FILTER_DESCRIPTION,
+    SORT_OPTIONS,
+    build_user_filter,
+    get_user_sort_expressions,
+)
 from ayon_server.graphql.types import Info
 from ayon_server.types import (
     validate_email_list,
@@ -39,15 +45,6 @@ from ayon_server.types import (
     validate_user_name,
 )
 from ayon_server.utils import SQLTool
-
-SORT_OPTIONS = {
-    "name": "users.name",
-    "fullName": "users.attrib->>'fullName'",
-    "email": "users.attrib->>'email'",
-}
-
-# Only managers can see emails of other users (see UserNode)
-MANAGER_ONLY_SORT_OPTIONS = {"email"}
 
 # Fields are put into the SQL as they are, so only these are accepted
 STATS_FIELDS = {"name", "attrib.fullName", "attrib.email"}
@@ -104,6 +101,7 @@ async def get_users(
         str | None,
         argdesc("Fuzzy text search filter (name, full name and email)"),
     ] = None,
+    filter: Annotated[str | None, argdesc(FILTER_DESCRIPTION)] = None,
     sort_by: Annotated[list[str] | None, sortdesc(SORT_OPTIONS)] = None,
     calculate_specific_statistics: Annotated[
         list[MetricTargetInput] | None,
@@ -204,6 +202,13 @@ async def get_users(
         cnd = f"({cnd1} OR {cnd2} OR ({cnd3}))"
         sql_conditions.append(cnd)
 
+    if filter:
+        # The projects are validated above
+        if cond := build_user_filter(
+            filter, is_manager=user.is_manager, projects=projects
+        ):
+            sql_conditions.append(cond)
+
     #
     # Statistics
     #
@@ -230,11 +235,8 @@ async def get_users(
 
     order_by: OrderBy = []
     for sort_key, descending in get_sort_keys(sort_by):
-        if sort_key not in SORT_OPTIONS:
-            raise BadRequestException(f"Invalid sort_by value: {sort_key}")
-        if sort_key in MANAGER_ONLY_SORT_OPTIONS and not user.is_manager:
-            raise ForbiddenException(f"Only managers can sort users by {sort_key}")
-        order_by.extend(sort_columns([SORT_OPTIONS[sort_key]], descending))
+        expressions = await get_user_sort_expressions(sort_key, user.is_manager)
+        order_by.extend(sort_columns(expressions, descending))
 
     # User names are unique, so sorting by name last
     # gives a stable order for the cursors
