@@ -24,6 +24,7 @@ from ayon_server.utils.server import server_url_from_request
 
 from .router import router
 
+TOKEN_TTL = INVITE_TTL  # imported by Power Pack
 
 class InviteUserRequest(OPModel):
     message: Annotated[
@@ -121,7 +122,7 @@ async def accept_invite(
     invite_request = user_data.get("inviteRequest", {})
     invite_request_time = invite_request.get("time") or 0
 
-    if time.time() - invite_request_time > INVITE_TTL:
+    if time.time() - invite_request_time > TOKEN_TTL:
         raise ForbiddenException(ERROR_MESSAGE)
 
     if payload.password is None:
