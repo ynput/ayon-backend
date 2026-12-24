@@ -13,6 +13,7 @@ from ayon_server.auth.models import LoginResponseModel
 from ayon_server.auth.session import Session
 from ayon_server.config.serverconfig import get_server_config
 from ayon_server.entities import UserEntity
+from ayon_server.entities.user import INVITE_TTL
 from ayon_server.exceptions import ForbiddenException
 from ayon_server.helpers.email import EmailTemplate
 from ayon_server.helpers.server_url import get_server_url
@@ -23,7 +24,7 @@ from ayon_server.utils.server import server_url_from_request
 
 from .router import router
 
-TOKEN_TTL = 3600 * 24 * 7  # 7 days
+TOKEN_TTL = INVITE_TTL  # imported by Power Pack
 
 
 class InviteUserRequest(OPModel):
