@@ -26,6 +26,7 @@ from .router import router
 
 TOKEN_TTL = INVITE_TTL  # imported by Power Pack
 
+
 class InviteUserRequest(OPModel):
     message: Annotated[
         str | None,
