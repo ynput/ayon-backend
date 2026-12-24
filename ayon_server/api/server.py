@@ -355,13 +355,13 @@ async def graphql_schema_sdl(user: CurrentUserOptional) -> PlainTextResponse:
 
 
 @app.get("/graphiql", include_in_schema=False)
-def graphiql_root(_: CurrentUser) -> FileResponse:
-    return serve_static_file("static/graphiql", "index.html")
+def graphiql_root(request: Request, _: CurrentUser) -> Response:
+    return serve_static_file("static/graphiql", "index.html", request)
 
 
 @app.get("/graphiql/{path:path}", include_in_schema=False)
-async def explorer(path: str, _: CurrentUser) -> FileResponse:
-    return serve_static_file("static/graphiql", path)
+def explorer(path: str, request: Request, _: CurrentUser) -> Response:
+    return serve_static_file("static/graphiql", path, request)
 
 
 #

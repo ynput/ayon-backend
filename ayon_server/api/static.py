@@ -3,17 +3,18 @@ __all__ = ["addon_static_router"]
 import os
 import pathlib
 
-from fastapi import APIRouter
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse, Response
 
 from ayon_server.addons.library import AddonLibrary
+from ayon_server.api.compression import compress_file
 from ayon_server.api.dependencies import CurrentUser
 from ayon_server.exceptions import NotFoundException
 
 addon_static_router = APIRouter(prefix="/addons", include_in_schema=False)
 
 
-def serve_static_file(root_dir: str, path: str) -> FileResponse:
+def serve_static_file(root_dir: str, path: str, request: Request) -> Response:
     """Serve a static file from the given root directory.
 
     root_dir is provided by the server and is not user-controlled,
@@ -68,12 +69,12 @@ def serve_static_file(root_dir: str, path: str) -> FileResponse:
     if not requested_path.is_file():
         raise NotFoundException("File not found")
 
-    return FileResponse(requested_path)
+    return compress_file(FileResponse(requested_path), request.headers)
 
 
 @addon_static_router.get("/{addon_name}/{addon_version}/private/{path:path}")
 def get_private_addon_file(
-    _: CurrentUser, addon_name: str, addon_version: str, path: str
+    _: CurrentUser, request: Request, addon_name: str, addon_version: str, path: str
 ):
     # AddonLibrary.addon will raise 404 if the addon is not found
     addon = AddonLibrary.addon(addon_name, addon_version)
@@ -82,22 +83,26 @@ def get_private_addon_file(
     if private_dir is None:
         raise NotFoundException("Addon does not have a private directory")
 
-    return serve_static_file(private_dir, path)
+    return serve_static_file(private_dir, path, request)
 
 
 @addon_static_router.get("/{addon_name}/{addon_version}/public/{path:path}")
-def get_public_addon_file(addon_name: str, addon_version: str, path: str):
+def get_public_addon_file(
+    request: Request, addon_name: str, addon_version: str, path: str
+):
     # AddonLibrary.addon will raise 404 if the addon is not found
     addon = AddonLibrary.addon(addon_name, addon_version)
 
     public_dir = addon.get_public_dir()
     if public_dir is None:
         raise NotFoundException("Addon does not have a public directory")
-    return serve_static_file(public_dir, path)
+    return serve_static_file(public_dir, path, request)
 
 
 @addon_static_router.get("/{addon_name}/{addon_version}/frontend/{path:path}")
-def get_frontend_addon_file(addon_name: str, addon_version: str, path: str):
+def get_frontend_addon_file(
+    request: Request, addon_name: str, addon_version: str, path: str
+):
     if path == "":
         path = "index.html"
 
@@ -107,4 +112,4 @@ def get_frontend_addon_file(addon_name: str, addon_version: str, path: str):
     frontend_dir = addon.get_frontend_dir()
     if frontend_dir is None:
         raise NotFoundException("Addon does not have a frontend directory")
-    return serve_static_file(frontend_dir, path)
+    return serve_static_file(frontend_dir, path, request)
