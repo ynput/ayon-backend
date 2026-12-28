@@ -146,7 +146,7 @@ def _get_attribute_sort_expression(attribute: dict[str, Any]) -> str:
             f"THEN (CASE {text} {whens} ELSE {len(enum)} END) END)"
         )
     if type_ in ("integer", "float"):
-        return f"({text}::double precision)"
+        return f"({text})::double precision"
     if type_ == "boolean":
         # not set is the same as false, as in the filter
         return f"((COALESCE({text}, '') = 'true')::integer)"
@@ -351,6 +351,19 @@ def _validate_condition(condition: QueryCondition, is_manager: bool) -> FilterFi
     return field
 
 
+# build_filter casts the numbers of these to a 32-bit integer, which rounds or fails.
+# A condition per value compares them as JSON: how to join them and their operator
+NUMBER_LIST_OPERATORS: dict[
+    tuple[str, str],
+    tuple[Literal["and", "or"], Literal["eq", "ne", "includes", "excludes"]],
+] = {
+    ("number", "in"): ("or", "eq"),
+    ("number", "notin"): ("and", "ne"),
+    ("integer_list", "includesany"): ("or", "includes"),
+    ("integer_list", "excludesany"): ("and", "excludes"),
+}
+
+
 def _validate_filter(query_filter: QueryFilter, is_manager: bool) -> QueryFilter:
     """Return the filter in the form build_filter can compare"""
     conditions: list[QueryCondition | QueryFilter] = []
@@ -360,24 +373,15 @@ def _validate_filter(query_filter: QueryFilter, is_manager: bool) -> QueryFilter
             continue
         field = _validate_condition(condition, is_manager)
         values = condition.value
-        if (
-            field.type == "number"
-            and condition.operator in ("in", "notin")
-            and isinstance(values, list)
-            and values
-        ):
-            # lists are compared as integers there, which rounds decimal numbers
-            is_in = condition.operator == "in"
+        per_value = NUMBER_LIST_OPERATORS.get((field.type, condition.operator))
+        if per_value and isinstance(values, list) and values:
+            join, operator = per_value
             conditions.append(
                 QueryFilter(
-                    operator="or" if is_in else "and",
+                    operator=join,
                     conditions=[
-                        QueryCondition(
-                            key=condition.key,
-                            operator="eq" if is_in else "ne",
-                            value=value,
-                        )
-                        for value in values
+                        QueryCondition(key=condition.key, operator=operator, value=v)
+                        for v in values
                     ],
                 )
             )

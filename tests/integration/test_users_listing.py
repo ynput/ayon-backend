@@ -63,11 +63,26 @@ USERS: dict[str, tuple[bool, dict[str, Any], dict[str, Any]]] = {
 # Values of the user attributes. One of the values of each
 # has a wrong type, as when the type of an attribute changes
 ATTRIB_VALUES: dict[str, dict[str, Any]] = {
-    "ada": {"level": 10, "rate": 0.5, "remote": True, "skills": ["fx", "comp"]},
-    "bob": {"level": 9, "rate": 1.5, "remote": False, "skills": ["comp"]},
+    "ada": {
+        "level": 10,
+        "rate": 1.2345678901234567,
+        "remote": True,
+        "skills": ["fx", "comp"],
+    },
+    "bob": {
+        "level": 9,
+        "rate": 1.2345678901234569,
+        "remote": False,
+        "skills": ["comp"],
+    },
     "cyd": {"level": 100, "rate": 2, "remote": "yes", "skills": []},
     "dan": {"level": "9", "rate": "x", "skills": "fx", "floors": [2, 3]},
-    "svc": {"site": "", "start": "2026-03-01T00:00:00Z", "floors": [10]},
+    "eve": {"floors": ["x"]},
+    "svc": {
+        "site": "",
+        "start": "2026-03-01T00:00:00Z",
+        "floors": [10, 5_000_000_000],
+    },
 }
 for _name, _site, _start in (
     ("ada", "Rome", "2026-02-01T00:00:00Z"),
@@ -235,8 +250,8 @@ def _filter(*conditions: tuple[Any, ...], operator: str = "and") -> str:
         (("attrib.level", "isnull"), ["dan", "eve", "svc"]),
         # not rounded
         (("attrib.rate", "in", [2]), ["cyd"]),
-        (("attrib.rate", "in", [0.5, 2.0]), ["ada", "cyd"]),
-        (("attrib.rate", "lte", 1.5), ["ada", "bob"]),
+        (("attrib.rate", "in", [1.2345678901234567, 2.0]), ["ada", "cyd"]),
+        (("attrib.rate", "lte", 1.2345678901234569), ["ada", "bob"]),
         (("attrib.remote", "eq", True), ["ada"]),
         (("attrib.remote", "eq", False), ["bob", "cyd", "dan", "eve", "svc"]),
         (("attrib.remote", "ne", True), ["bob", "cyd", "dan", "eve", "svc"]),
@@ -247,6 +262,9 @@ def _filter(*conditions: tuple[Any, ...], operator: str = "and") -> str:
         (("attrib.skills", "eq", []), ["cyd", "dan", "eve", "svc"]),
         (("attrib.skills", "ne", []), ["ada", "bob"]),
         (("attrib.floors", "includesany", [3, 10]), ["dan", "svc"]),
+        (("attrib.floors", "includesany", [5_000_000_000]), ["svc"]),
+        (("attrib.floors", "includesall", [2, 3]), ["dan"]),
+        (("attrib.floors", "excludesany", [3]), ["ada", "bob", "cyd", "eve", "svc"]),
         (("attrib.site", "in", ["Oslo", "O'Hare"]), ["bob", "cyd"]),
         (("attrib.site", "contains", "o"), ["ada", "bob", "cyd"]),
         (("attrib.site", "notlike", "%o%"), ["dan", "eve", "svc"]),
@@ -303,7 +321,7 @@ SORTINGS = {
     "attrib.rate": ["ada", "bob", "cyd", "dan", "eve", "svc"],
     "-attrib.remote": ["ada", "bob", "cyd", "dan", "eve", "svc"],
     "attrib.skills": ["bob", "ada", "cyd", "dan", "eve", "svc"],
-    "attrib.floors": ["svc", "dan", "ada", "bob", "cyd", "eve"],
+    "attrib.floors": ["svc", "dan", "eve", "ada", "bob", "cyd"],
     # options in their order, then other values, then none
     "attrib.site": ["ada", "bob", "cyd", "dan", "eve", "svc"],
     "-attrib.site": ["dan", "eve", "svc", "cyd", "bob", "ada"],

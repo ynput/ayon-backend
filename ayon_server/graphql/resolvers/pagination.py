@@ -207,8 +207,10 @@ def create_pagination(
             continue
 
         if isinstance(val, (int, float)):
-            cast = "numeric"
-            sql_val = f"{val}::numeric"
+            # numeric has fewer digits of a double precision value than its cursor
+            is_double = ob.endswith("::double precision")
+            cast = "double precision" if is_double else "numeric"
+            sql_val = f"{val}::{cast}"
         elif (
             isinstance(val, str)
             and re.match(r"^\d{4}-\d{2}-\d{2}T[0-9:\.\+\-Z]+$", val)
