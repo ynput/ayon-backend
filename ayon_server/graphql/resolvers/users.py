@@ -102,7 +102,9 @@ async def get_users(
         argdesc("Fuzzy text search filter (name, full name and email)"),
     ] = None,
     filter: Annotated[str | None, argdesc(FILTER_DESCRIPTION)] = None,
-    sort_by: Annotated[list[str] | None, sortdesc(SORT_OPTIONS)] = None,
+    sort_by: Annotated[
+        list[str] | None, sortdesc([*SORT_OPTIONS, "attrib.<name>"])
+    ] = None,
     calculate_specific_statistics: Annotated[
         list[MetricTargetInput] | None,
         argdesc(

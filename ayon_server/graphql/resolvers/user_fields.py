@@ -6,12 +6,15 @@ only the expressions defined here end up in the SQL.
 """
 
 import json
-from typing import Literal, NamedTuple
+import math
+from typing import Any, Literal, NamedTuple
 
+from ayon_server.entities.core.attrib import attribute_library
 from ayon_server.entities.user import INVITE_TTL
 from ayon_server.exceptions import BadRequestException, ForbiddenException
 from ayon_server.helpers.auth_utils import AuthUtils
 from ayon_server.sqlfilter import (
+    PATH_ELEMENT_REGEX,
     TEXT_OPERATORS,
     QueryCondition,
     QueryFilter,
@@ -75,6 +78,81 @@ def _access_groups(projects: list[str]) -> str:
     ))"""
 
 
+def _quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+#
+# Attributes
+#
+
+# Other users only see these attributes of a user (see UserNode)
+PUBLIC_ATTRIBUTES = {"fullName"}
+
+# Attributes of the other types (dict...) cannot be sorted or filtered
+JSON_TYPES = {
+    "string": "string",
+    "datetime": "string",
+    "integer": "number",
+    "float": "number",
+    "boolean": "boolean",
+    "list_of_strings": "array",
+    "list_of_integers": "array",
+}
+
+
+def _get_user_attribute(name: str) -> dict[str, Any] | None:
+    """Definition of an attribute with the user scope, of a supported type.
+
+    The name goes to the SQL, so it has to be a plain identifier.
+    """
+    if not PATH_ELEMENT_REGEX.match(name):
+        return None
+    if not attribute_library.is_valid("user", name):
+        return None
+    attribute = attribute_library.by_name_scoped("user", name)
+    return attribute if attribute.get("type", "string") in JSON_TYPES else None
+
+
+def _attribute_value(name: str | None) -> str:
+    """JSON value of a user attribute (validated by the caller).
+
+    The type of an attribute can change. A value of another type,
+    which could not be compared, is the same as a missing one.
+    """
+    attribute = _get_user_attribute(name or "") or {}
+    type_ = attribute.get("type", "string")
+    value = f"users.attrib->'{name}'"
+    return f"(CASE WHEN jsonb_typeof({value}) = '{JSON_TYPES[type_]}' THEN {value} END)"
+
+
+def _get_attribute_sort_expression(attribute: dict[str, Any]) -> str:
+    value = _attribute_value(attribute["name"])
+    text = f"({value} #>> '{{}}')"
+    type_ = attribute.get("type", "string")
+
+    if type_.startswith("list_of_"):
+        # an empty list is a missing value
+        items = f"SELECT jsonb_array_elements_text({value})"
+        return f"(NULLIF(array_to_string(ARRAY({items}), ', '), ''))::text"
+    if enum := attribute.get("enum"):
+        # in the order of the options, then the values which are not one of them
+        whens = " ".join(
+            f"WHEN {_quote(str(item['value']))} THEN {index}"
+            for index, item in enumerate(enum)
+        )
+        return (
+            f"(CASE WHEN COALESCE({text}, '') <> '' "
+            f"THEN (CASE {text} {whens} ELSE {len(enum)} END) END)"
+        )
+    if type_ in ("integer", "float"):
+        return f"({text}::double precision)"
+    if type_ == "boolean":
+        # not set is the same as false, as in the filter
+        return f"((COALESCE({text}, '') = 'true')::integer)"
+    return f"(NULLIF({text}, ''))::text"
+
+
 #
 # Sorting
 #
@@ -108,6 +186,14 @@ MANAGER_ONLY_SORT_OPTIONS = {"email", "hasPassword"}
 
 
 async def get_user_sort_expressions(sort_key: str, is_manager: bool) -> list[str]:
+    if sort_key.startswith("attrib."):
+        name = sort_key.removeprefix("attrib.")
+        attribute = _get_user_attribute(name)
+        if attribute is None:
+            raise BadRequestException(f"Invalid sort_by value: {sort_key}")
+        if name not in PUBLIC_ATTRIBUTES and not is_manager:
+            raise ForbiddenException(f"Only managers can sort users by {sort_key}")
+        return [_get_attribute_sort_expression(attribute)]
     if sort_key not in SORT_OPTIONS:
         raise BadRequestException(f"Invalid sort_by value: {sort_key}")
     if sort_key in MANAGER_ONLY_SORT_OPTIONS and not is_manager:
@@ -120,11 +206,8 @@ async def get_user_sort_expressions(sort_key: str, is_manager: bool) -> list[str
 async def _get_user_pool_sort_expressions() -> list[str]:
     """Licenses by label, then the ones which no longer exist, then no license"""
 
-    def quote(value: str) -> str:
-        return "'" + value.replace("'", "''") + "'"
-
     whens = " ".join(
-        f"WHEN {quote(pool.id)} THEN {quote(pool.label)}"
+        f"WHEN {_quote(pool.id)} THEN {_quote(pool.label)}"
         for pool in await AuthUtils.get_user_pools()
     )
     if not whens:
@@ -143,7 +226,7 @@ async def _get_user_pool_sort_expressions() -> list[str]:
 
 
 class FilterField(NamedTuple):
-    type: Literal["text", "boolean", "list"]
+    type: Literal["text", "datetime", "number", "boolean", "list", "integer_list"]
     manager_only: bool = False
 
 
@@ -165,35 +248,85 @@ FILTER_DESCRIPTION = """
 Filter users using QueryFilter. Keys: name, attrib.fullName, userPool,
 accessLevel (admin, service, manager, user), accessGroups (in any project),
 defaultAccessGroups, active, invitation (none, pending, accepted, expired)
-and for managers also attrib.email and hasPassword.
+and for managers also hasPassword, attrib.email and the other user attributes
+(attrib.<name>).
 """
 
+# By the type of the attribute
+ATTRIBUTE_FILTER_FIELDS: dict[str, FilterField] = {
+    "string": FilterField("text", manager_only=True),
+    # stored as ISO strings
+    "datetime": FilterField("datetime", manager_only=True),
+    "integer": FilterField("number", manager_only=True),
+    "float": FilterField("number", manager_only=True),
+    "boolean": FilterField("boolean", manager_only=True),
+    "list_of_strings": FilterField("list", manager_only=True),
+    "list_of_integers": FilterField("integer_list", manager_only=True),
+}
+
+COMPARISONS = {"lt", "lte", "gt", "gte"}
+SCALAR_FILTER_OPERATORS = {"eq", "ne", "in", "notin", "isnull", "notnull"}
+LIST_FILTER_OPERATORS = {
+    "eq",  # with an empty list
+    "ne",
+    "includes",
+    "excludes",
+    "includesall",
+    "excludesall",
+    "includesany",
+    "excludesany",
+}
+
 FILTER_OPERATORS: dict[str, set[str]] = {
-    "text": {"eq", "ne", "in", "notin", "isnull", "notnull", *TEXT_OPERATORS} - {"re"},
+    "text": SCALAR_FILTER_OPERATORS | (set(TEXT_OPERATORS) - {"re"}),
+    "datetime": SCALAR_FILTER_OPERATORS | COMPARISONS,
+    "number": SCALAR_FILTER_OPERATORS | COMPARISONS,
     "boolean": {"eq", "ne"},
-    "list": {
-        "eq",  # with an empty list
-        "ne",
-        "includes",
-        "excludes",
-        "includesall",
-        "excludesall",
-        "includesany",
-        "excludesany",
-    },
+    "list": LIST_FILTER_OPERATORS,
+    "integer_list": LIST_FILTER_OPERATORS,
 }
 
 
-# The other operators compare with a list
-SCALAR_OPERATORS: dict[str, set[str]] = {
-    "text": FILTER_OPERATORS["text"] - {"in", "notin"},
-    "list": {"includes", "excludes"},
+# These compare with a list, the other ones with a single value.
+# `eq` and `ne` with an empty list tell whether a list is empty
+LIST_VALUE_OPERATORS = {
+    "in",
+    "notin",
+    "includesall",
+    "excludesall",
+    "includesany",
+    "excludesany",
 }
 
 
-def _validate_condition(condition: QueryCondition, is_manager: bool) -> None:
+def _get_filter_field(key: str) -> FilterField | None:
+    if field := FILTER_FIELDS.get(key):
+        return field
+    if not key.startswith("attrib."):
+        return None
+    attribute = _get_user_attribute(key.removeprefix("attrib."))
+    if attribute is None:
+        return None
+    return ATTRIBUTE_FILTER_FIELDS[attribute.get("type", "string")]
+
+
+def _is_valid_value(type_: str, value: Any) -> bool:
+    if type_ == "boolean":
+        return isinstance(value, bool)
+    if type_ == "integer_list":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if type_ == "number":
+        return (
+            isinstance(value, int | float)
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
+    return isinstance(value, str)
+
+
+def _validate_condition(condition: QueryCondition, is_manager: bool) -> FilterField:
     key = ".".join(create_path_from_key(condition.key))
-    field = FILTER_FIELDS.get(key)
+    field = _get_filter_field(key)
     if field is None:
         raise BadRequestException(f"Invalid filter key: {condition.key}")
     if field.manager_only and not is_manager:
@@ -203,27 +336,54 @@ def _validate_condition(condition: QueryCondition, is_manager: bool) -> None:
     if operator not in FILTER_OPERATORS[field.type]:
         raise BadRequestException(f"Invalid operator for {condition.key}: {operator}")
     if operator in ("isnull", "notnull"):
-        return
+        return field
 
-    if field.type == "boolean":
-        is_valid = isinstance(value, bool)
-    elif isinstance(value, list):
-        is_valid = all(isinstance(v, str) for v in value)
-        if operator in ("eq", "ne"):
-            # tells whether a list is empty
-            is_valid = field.type == "list" and not value
+    if operator in LIST_VALUE_OPERATORS:
+        is_valid = isinstance(value, list) and all(
+            _is_valid_value(field.type, item) for item in value
+        )
+    elif operator in ("eq", "ne") and field.type in ("list", "integer_list"):
+        is_valid = value == []
     else:
-        is_valid = isinstance(value, str) and operator in SCALAR_OPERATORS[field.type]
+        is_valid = _is_valid_value(field.type, value)
     if not is_valid:
         raise BadRequestException(f"Invalid filter value for {condition.key}")
+    return field
 
 
-def _validate_filter(query_filter: QueryFilter, is_manager: bool) -> None:
+def _validate_filter(query_filter: QueryFilter, is_manager: bool) -> QueryFilter:
+    """Return the filter in the form build_filter can compare"""
+    conditions: list[QueryCondition | QueryFilter] = []
     for condition in query_filter.conditions:
         if isinstance(condition, QueryFilter):
-            _validate_filter(condition, is_manager)
+            conditions.append(_validate_filter(condition, is_manager))
+            continue
+        field = _validate_condition(condition, is_manager)
+        values = condition.value
+        if (
+            field.type == "number"
+            and condition.operator in ("in", "notin")
+            and isinstance(values, list)
+            and values
+        ):
+            # lists are compared as integers there, which rounds decimal numbers
+            is_in = condition.operator == "in"
+            conditions.append(
+                QueryFilter(
+                    operator="or" if is_in else "and",
+                    conditions=[
+                        QueryCondition(
+                            key=condition.key,
+                            operator="eq" if is_in else "ne",
+                            value=value,
+                        )
+                        for value in values
+                    ],
+                )
+            )
         else:
-            _validate_condition(condition, is_manager)
+            conditions.append(condition)
+    return QueryFilter(operator=query_filter.operator, conditions=conditions)
 
 
 def build_user_filter(
@@ -239,12 +399,13 @@ def build_user_filter(
     """
     try:
         query_filter = QueryFilter.model_validate(json.loads(filter))
-        _validate_filter(query_filter, is_manager)
+        query_filter = _validate_filter(query_filter, is_manager)
         return build_filter(
             query_filter,
             table_prefix="users",
             column_whitelist=[key.split(".")[0] for key in FILTER_FIELDS],
             column_map={
+                "attrib": _attribute_value,
                 "user_pool": USER_POOL,
                 "access_level": ACCESS_LEVEL,
                 "access_groups": _access_groups(projects),

@@ -60,6 +60,37 @@ USERS: dict[str, tuple[bool, dict[str, Any], dict[str, Any]]] = {
     "sup": (True, {}, {"isSupport": True}),
 }
 
+# Values of the user attributes. One of the values of each
+# has a wrong type, as when the type of an attribute changes
+ATTRIB_VALUES: dict[str, dict[str, Any]] = {
+    "ada": {"level": 10, "rate": 0.5, "remote": True, "skills": ["fx", "comp"]},
+    "bob": {"level": 9, "rate": 1.5, "remote": False, "skills": ["comp"]},
+    "cyd": {"level": 100, "rate": 2, "remote": "yes", "skills": []},
+    "dan": {"level": "9", "rate": "x", "skills": "fx", "floors": [2, 3]},
+    "svc": {"site": "", "start": "2026-03-01T00:00:00Z", "floors": [10]},
+}
+for _name, _site, _start in (
+    ("ada", "Rome", "2026-02-01T00:00:00Z"),
+    ("bob", "Oslo", "2026-01-01T00:00:00Z"),
+    ("cyd", "O'Hare", None),
+    ("dan", 5, 5),
+):
+    ATTRIB_VALUES[_name] |= {"site": _site, "start": _start}
+for _name, _values in ATTRIB_VALUES.items():
+    USERS[_name][1].update(_values)
+
+SITES = [{"value": value, "label": value} for value in ("Rome", "Oslo")]
+ATTRIBUTES: dict[str, dict[str, Any]] = {
+    "level": {"type": "integer"},
+    "rate": {"type": "float"},
+    "remote": {"type": "boolean"},
+    "skills": {"type": "list_of_strings"},
+    "floors": {"type": "list_of_integers"},
+    "site": {"type": "string", "enum": SITES},
+    "start": {"type": "datetime"},
+    "extra": {"type": "dict"},
+}
+
 ALL = ["ada", "bob", "cyd", "dan", "eve", "svc"]  # without the support user
 
 
@@ -88,6 +119,24 @@ def users(run: Any) -> Iterator[None]:
         yield
     finally:
         run(delete())
+
+
+@pytest.fixture(scope="module", autouse=True)
+def attributes(run: Any) -> Iterator[None]:
+    from ayon_server.entities.core.attrib import attribute_library
+
+    rows = attribute_library.info_data
+    attribute_library._apply(
+        [
+            *(row for row in rows if row["name"] not in ATTRIBUTES),
+            *(
+                {"name": name, "scope": ["user"], "position": 99, "data": data}
+                for name, data in ATTRIBUTES.items()
+            ),
+        ]
+    )
+    yield
+    attribute_library._apply(rows)
 
 
 @pytest.fixture(autouse=True)
@@ -180,6 +229,29 @@ def _filter(*conditions: tuple[Any, ...], operator: str = "and") -> str:
         (("invitation", "in", ["pending"]), ["cyd"]),
         (("invitation", "in", ["expired"]), ["dan"]),
         (("invitation", "in", ["none"]), ["ada", "eve", "svc"]),
+        (("attrib.level", "in", [9, 10]), ["ada", "bob"]),
+        (("attrib.level", "notin", [9, 10]), ["cyd", "dan", "eve", "svc"]),
+        (("attrib.level", "gt", 9), ["ada", "cyd"]),
+        (("attrib.level", "isnull"), ["dan", "eve", "svc"]),
+        # not rounded
+        (("attrib.rate", "in", [2]), ["cyd"]),
+        (("attrib.rate", "in", [0.5, 2.0]), ["ada", "cyd"]),
+        (("attrib.rate", "lte", 1.5), ["ada", "bob"]),
+        (("attrib.remote", "eq", True), ["ada"]),
+        (("attrib.remote", "eq", False), ["bob", "cyd", "dan", "eve", "svc"]),
+        (("attrib.remote", "ne", True), ["bob", "cyd", "dan", "eve", "svc"]),
+        (("attrib.skills", "includesany", ["fx", "x"]), ["ada"]),
+        (("attrib.skills", "includesall", ["comp", "fx"]), ["ada"]),
+        (("attrib.skills", "includes", "comp"), ["ada", "bob"]),
+        (("attrib.skills", "excludesany", ["fx"]), ["bob", "cyd", "dan", "eve", "svc"]),
+        (("attrib.skills", "eq", []), ["cyd", "dan", "eve", "svc"]),
+        (("attrib.skills", "ne", []), ["ada", "bob"]),
+        (("attrib.floors", "includesany", [3, 10]), ["dan", "svc"]),
+        (("attrib.site", "in", ["Oslo", "O'Hare"]), ["bob", "cyd"]),
+        (("attrib.site", "contains", "o"), ["ada", "bob", "cyd"]),
+        (("attrib.site", "notlike", "%o%"), ["dan", "eve", "svc"]),
+        (("attrib.start", "gte", "2026-02-01T00:00:00Z"), ["ada", "svc"]),
+        (("attrib.start", "notnull"), ["ada", "bob", "svc"]),
     ],
 )
 def test_filter(run: Any, condition: tuple[Any, ...], expected: list[str]) -> None:
@@ -226,6 +298,16 @@ SORTINGS = {
     "fullName": ["svc", "ada", "bob", "cyd", "dan", "eve"],
     "-fullName": ["dan", "eve", "cyd", "bob", "ada", "svc"],
     "email": ["ada", "bob", "dan", "cyd", "eve", "svc"],
+    "attrib.level": ["bob", "ada", "cyd", "dan", "eve", "svc"],
+    "-attrib.level": ["dan", "eve", "svc", "cyd", "ada", "bob"],
+    "attrib.rate": ["ada", "bob", "cyd", "dan", "eve", "svc"],
+    "-attrib.remote": ["ada", "bob", "cyd", "dan", "eve", "svc"],
+    "attrib.skills": ["bob", "ada", "cyd", "dan", "eve", "svc"],
+    "attrib.floors": ["svc", "dan", "ada", "bob", "cyd", "eve"],
+    # options in their order, then other values, then none
+    "attrib.site": ["ada", "bob", "cyd", "dan", "eve", "svc"],
+    "-attrib.site": ["dan", "eve", "svc", "cyd", "bob", "ada"],
+    "attrib.start": ["bob", "ada", "svc", "cyd", "dan", "eve"],
 }
 
 
