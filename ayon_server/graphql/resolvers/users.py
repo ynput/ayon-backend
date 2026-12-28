@@ -36,7 +36,7 @@ from ayon_server.graphql.resolvers.user_fields import (
     FILTER_DESCRIPTION,
     SORT_OPTIONS,
     build_user_filter,
-    get_user_sort_expressions,
+    get_user_sort_expression,
 )
 from ayon_server.graphql.types import Info
 from ayon_server.types import (
@@ -136,6 +136,11 @@ async def get_users(
         # TODO: allow listing users assigned to the same project?
         return UsersConnection(edges=[])
 
+    # Both could reveal what only managers can see of the other users
+    # (the cursors contain the values the users are sorted by)
+    if (filter or sort_by) and not user.is_manager:
+        raise ForbiddenException("Only managers can filter and sort users")
+
     if projects:
         try:
             user.check_permissions("studio.list_all_users")
@@ -205,10 +210,7 @@ async def get_users(
         sql_conditions.append(cnd)
 
     if filter:
-        # The projects are validated above
-        if cond := build_user_filter(
-            filter, is_manager=user.is_manager, projects=projects
-        ):
+        if cond := build_user_filter(filter):
             sql_conditions.append(cond)
 
     #
@@ -237,8 +239,8 @@ async def get_users(
 
     order_by: OrderBy = []
     for sort_key, descending in get_sort_keys(sort_by):
-        expressions = await get_user_sort_expressions(sort_key, user.is_manager)
-        order_by.extend(sort_columns(expressions, descending))
+        expression = await get_user_sort_expression(sort_key)
+        order_by.extend(sort_columns([expression], descending))
 
     # User names are unique, so sorting by name last
     # gives a stable order for the cursors
