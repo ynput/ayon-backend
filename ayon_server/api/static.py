@@ -5,10 +5,12 @@ import pathlib
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, Response
+from starlette.staticfiles import NotModifiedResponse
 
 from ayon_server.addons.library import AddonLibrary
 from ayon_server.api.compression import compress_file
 from ayon_server.api.dependencies import CurrentUser
+from ayon_server.api.static_cache import get_cache_control, is_not_modified
 from ayon_server.exceptions import NotFoundException
 
 addon_static_router = APIRouter(prefix="/addons", include_in_schema=False)
@@ -69,7 +71,10 @@ def serve_static_file(root_dir: str, path: str, request: Request) -> Response:
     if not requested_path.is_file():
         raise NotFoundException("File not found")
 
-    return compress_file(FileResponse(requested_path), request.headers)
+    response = FileResponse(requested_path, stat_result=requested_path.stat())
+    if is_not_modified(response.headers["etag"], request.headers):
+        return NotModifiedResponse(response.headers)
+    return compress_file(response, request.headers)
 
 
 @addon_static_router.get("/{addon_name}/{addon_version}/private/{path:path}")
@@ -112,4 +117,8 @@ def get_frontend_addon_file(
     frontend_dir = addon.get_frontend_dir()
     if frontend_dir is None:
         raise NotFoundException("Addon does not have a frontend directory")
-    return serve_static_file(frontend_dir, path, request)
+
+    response = serve_static_file(frontend_dir, path, request)
+    if cache_control := get_cache_control(path):
+        response.headers["Cache-Control"] = cache_control
+    return response

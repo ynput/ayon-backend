@@ -11,9 +11,8 @@ from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
 from ayon_server.api.compression import compress_file
+from ayon_server.api.static_cache import get_cache_control
 from ayon_server.config import ayonconfig
-
-NO_CACHE = {"remoteEntry.js"}
 
 
 @cache
@@ -50,6 +49,8 @@ class FrontendFiles(StaticFiles):
         self, path: str, scope: Scope
     ) -> fastapi.responses.Response:
         response = await super().get_response(path, scope)
+        if cache_control := get_cache_control(path):
+            response.headers["Cache-Control"] = cache_control
         if isinstance(response, FileResponse):
             headers = Headers(scope=scope)
             return await run_in_threadpool(compress_file, response, headers)
@@ -60,13 +61,6 @@ class FrontendFiles(StaticFiles):
         # from the server cache (it shouldn't change during runtime)
         if path in [".", "", "/", "index.html"]:
             return get_index()
-
-        if path in NO_CACHE:
-            # for some files, we want to disable caching by explicitly
-            # setting the Cache-Control header to no-cache
-            response = await self.get_file_response(path, scope)
-            response.headers["Cache-Control"] = "no-cache"
-            return response
 
         try:
             # For other paths, return the file from the static files directory
