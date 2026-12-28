@@ -25,17 +25,15 @@ def get_settings_source_addon(
     version set to `addon_version`. It is only used for reading.
     """
 
-    if (addon := AddonLibrary.addon(addon_name, addon_version)) is not None:
-        return addon
+    try:
+        return AddonLibrary.addon(addon_name, addon_version)
+    except NotFoundException:
+        if not as_version or as_version == addon_version:
+            raise
 
-    if as_version and as_version != addon_version:
-        target_addon = AddonLibrary.addon(addon_name, as_version)
-        if target_addon is not None:
-            source_addon = copy.copy(target_addon)
-            source_addon.version = addon_version
-            return source_addon
-
-    raise NotFoundException(f"Addon {addon_name} {addon_version} not found")
+    source_addon = copy.copy(AddonLibrary.addon(addon_name, as_version))
+    source_addon.version = addon_version
+    return source_addon
 
 
 class ModifyOverridesRequestModel(OPModel):
