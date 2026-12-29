@@ -63,8 +63,8 @@ def test_enum_values_are_escaped(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.parametrize(
     "attr_type, expected",
     [
-        ("string", "(tasks.attrib->>'custom')::text"),
-        ("list_of_strings", "(tasks.attrib->>'custom')::text"),
+        ("string", "tasks.attrib->>'custom'"),
+        ("list_of_strings", "tasks.attrib->>'custom'"),
         ("datetime", "(tasks.attrib->>'custom')::timestamptz"),
         ("float", "(tasks.attrib->>'custom')::double precision"),
     ],

@@ -45,17 +45,16 @@ ACCESS_GROUPS = """(ARRAY(
     ) #>> '{}'
 ))"""
 
-# Texts end with ::text, so a cursor that looks like a date is not taken for one
 SORT_OPTIONS: dict[str, str] = {
     "name": "users.name",
-    "fullName": "(users.attrib->>'fullName')::text",
-    "email": "(users.attrib->>'email')::text",
+    "fullName": "users.attrib->>'fullName'",
+    "email": "users.attrib->>'email'",
     "userPool": USER_POOL,  # by the label, see get_user_sort_expression
     "accessLevel": (
         "(array_position("
         f"ARRAY['admin', 'manager', 'user', 'service'], {ACCESS_LEVEL}))"
     ),
-    "defaultAccessGroups": f"(array_to_string({DEFAULT_ACCESS_GROUPS}, ', '))::text",
+    "defaultAccessGroups": f"array_to_string({DEFAULT_ACCESS_GROUPS}, ', ')",
     "hasPassword": f"({HAS_PASSWORD}::integer)",
     "active": "(users.active::integer)",
     "invitation": (
@@ -96,7 +95,7 @@ async def get_user_sort_expression(sort_key: str) -> str:
             )
             for pool in pools
         )
-        return f"(CASE {USER_POOL} {whens} END)::text"
+        return f"(CASE {USER_POOL} {whens} END)"
     return SORT_OPTIONS[sort_key]
 
 

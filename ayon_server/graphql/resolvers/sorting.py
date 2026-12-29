@@ -69,7 +69,7 @@ async def get_attrib_sort_case(attr: str, exp: str | Callable[[str], str]) -> st
     try:
         attr_data = attribute_library.by_name(attr)
     except KeyError:
-        return f"({value})::text"
+        return value
 
     attr_type = attr_data.get("type")
     if attr_type == "integer":
@@ -81,8 +81,7 @@ async def get_attrib_sort_case(attr: str, exp: str | Callable[[str], str]) -> st
 
     enum = attr_data.get("enum", [])
     if not enum:
-        # Explicit text: a cursor that looks like a date is not taken for one
-        return f"({value})::text"
+        return value
     case = "CASE"
     i = 0
     for i, eval in enumerate(enum):

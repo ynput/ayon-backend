@@ -40,10 +40,7 @@ from .common import (
 
 # Workfile name is not stored - it is the last segment of the path
 # (see workfile_from_record). Both / and \ are treated as separators.
-# The explicit ::text cast makes create_pagination compare cursor values
-# as text (file names such as "2024-01-01T10.30" would otherwise be
-# mistaken for timestamps).
-WORKFILE_NAME_EXPRESSION = r"substring(workfiles.path from '[^/\\]*$')::text"
+WORKFILE_NAME_EXPRESSION = r"substring(workfiles.path from '[^/\\]*$')"
 
 SORT_OPTIONS = {
     "name": WORKFILE_NAME_EXPRESSION,

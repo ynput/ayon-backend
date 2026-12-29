@@ -105,6 +105,14 @@ ENTITY_SORT_OPTIONS: dict[str, dict[str, str]] = {
 }
 
 
+# Types create_pagination can't tell from the column (or compare: booleans)
+ENTITY_SORT_CASTS = {
+    "active": "::integer",
+    "created_at": "::timestamptz",
+    "updated_at": "::timestamptz",
+}
+
+
 # Stored columns of the entities (besides COLS_COMMON)
 ENTITY_COLS: dict[str, list[str]] = {
     "folder": ["name", "label", "folder_type", "parent_id", "thumbnail_id"],
@@ -511,7 +519,7 @@ async def get_entity_list_items(
                     f"Invalid entity sort key {sort_key}. "
                     f"Available are: {', '.join(cols)}"
                 )
-            columns.append(f"_entity_{s}")
+            columns.append(f"_entity_{s}{ENTITY_SORT_CASTS.get(s, '')}")
 
         elif sort_key.startswith("parent"):
             s = camel_to_snake(sort_key)
