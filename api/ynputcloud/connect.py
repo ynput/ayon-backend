@@ -65,7 +65,6 @@ async def connect_to_ynput_cloud(origin_url: str = Query(...)):
             "instance_id": instance_id,
             "redirect_uri": origin_url,
             # Ask for a one-time code instead of the instance key.
-            # Older Ynput Cloud ignores it and sends the key.
             "response_type": "code",
         }
     )

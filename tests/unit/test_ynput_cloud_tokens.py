@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from ayon_server.exceptions import ForbiddenException
-from ayon_server.helpers.cloud import CloudUtils
+from ayon_server.helpers.cloud import ACCESS_TOKEN_KEY, CloudUtils
 from ayon_server.lib.postgres import Postgres
 from ayon_server.lib.redis import Redis
 
@@ -165,3 +165,59 @@ async def test_connect_with_code(monkeypatch: pytest.MonkeyPatch) -> None:
     assert cloud.secret == "ycrt_first"
     assert await CloudUtils.get_access_token() == "access-0"
     assert len(cloud.requests) == 1  # cached
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("refresh_status", [200, 401])
+async def test_connect_during_refresh_keeps_new_credentials(
+    monkeypatch: pytest.MonkeyPatch, refresh_status: int
+) -> None:
+    cloud = Cloud(monkeypatch, "ycrt_old")
+    tokens = {"accessToken": "old", "expiresIn": 3600, "refreshToken": "ycrt_rotated"}
+    new_tokens = {"accessToken": "new", "expiresIn": 3600, "refreshToken": "ycrt_new"}
+
+    async def request_token(
+        payload: dict[str, str], headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        if "code" in payload:
+            return httpx.Response(200, json=new_tokens)
+        await asyncio.sleep(0.05)  # the refresh finishes after the code exchange
+        return httpx.Response(refresh_status, json=tokens)
+
+    monkeypatch.setattr(CloudUtils, "_request_token", request_token)
+
+    refresh = asyncio.create_task(CloudUtils.get_access_token())
+    await asyncio.sleep(0.01)
+    await CloudUtils.connect_with_code("one-time")
+    await asyncio.gather(refresh, return_exceptions=True)
+
+    assert cloud.secret == "ycrt_new"
+    assert await CloudUtils.get_access_token() == "new"
+
+
+@pytest.mark.anyio
+async def test_cloud_info_retries_with_new_access_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cloud = Cloud(monkeypatch, "ycrt_old")
+    cloud.redis[("global", ACCESS_TOKEN_KEY)] = "expired"
+    cloud.token_response("ycrt_new")
+    sent: list[str] = []
+
+    async def set_json(ns: str, key: str, value: Any, ttl: int = 0) -> None:
+        cloud.redis[(ns, key)] = value
+
+    async def get(self: Any, url: str, headers: dict[str, str]) -> httpx.Response:
+        sent.append(headers["Authorization"])
+        if len(sent) == 1:
+            return httpx.Response(401)
+        return httpx.Response(200, json={"instance_id": INSTANCE_ID})
+
+    monkeypatch.setattr(Redis, "set_json", set_json)
+    monkeypatch.setattr(httpx.AsyncClient, "get", get)
+
+    info = await CloudUtils.request_cloud_info(INSTANCE_ID)
+
+    assert info.connected
+    assert sent == ["Bearer expired", "Bearer access-0"]
+    assert cloud.redis[("global", "cloudinfo")]["connected"]
