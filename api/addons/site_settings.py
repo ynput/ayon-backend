@@ -1,4 +1,3 @@
-import copy
 from typing import Any
 
 from pydantic import ValidationError
@@ -32,7 +31,7 @@ async def get_addon_site_settings_schema(
         logger.error(f"No site settings schema for addon {addon_name}")
         return {}
 
-    schema = copy.deepcopy(model.model_json_schema())
+    schema = model.model_json_schema()
     context = {
         "addon": addon,
         "user_name": user.name,

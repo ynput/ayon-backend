@@ -6,6 +6,7 @@ it must not stay cached.
 """
 
 import asyncio
+import gzip
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -80,7 +81,7 @@ def folders(monkeypatch) -> Callable[..., None]:
     state: dict[str, Any] = {"rows": [], "while_reading": None}
 
     class Statement:
-        async def cursor(self):
+        async def cursor(self, prefetch: int | None = None):
             for i, row in enumerate(state["rows"]):
                 if i == 1 and state["while_reading"]:
                     await state["while_reading"]()
@@ -111,9 +112,9 @@ async def concurrent_write() -> None:
     await invalidate_hierarchy_cache(PROJECT)
 
 
-def cached(redis: dict[str, Any]) -> Any:
-    value = redis.get(f"project-folders-{PROJECT}")
-    return None if value is None else json_loads(value)
+def cached(redis: dict[str, Any], ns: str = "project-folder-list") -> Any:
+    value = redis.get(f"{ns}-{PROJECT}")
+    return None if value is None else json_loads(gzip.decompress(value))["folders"]
 
 
 def test_rebuild_caches_the_list(redis, folders):
@@ -122,10 +123,19 @@ def test_rebuild_caches_the_list(redis, folders):
 
     assert cached(redis) == json_loads(json_dumps(result))
     by_id = {f["id"]: f for f in result}
-    assert by_id["a"]["has_children"]
-    assert not by_id["b"]["has_children"]
+    assert by_id["a"]["hasChildren"]
+    assert not by_id["b"]["hasChildren"]
     assert by_id["b"]["parents"] == ["a"]
-    assert by_id["a"]["task_names"] == []
+    assert by_id["a"]["taskNames"] == []
+    assert by_id["a"]["attrib"] == {"fps": 25}
+
+
+def test_rebuild_caches_the_list_without_attributes(redis, folders):
+    folders([_row("a")])
+    asyncio.run(rebuild_hierarchy_cache(PROJECT))
+    (folder,) = cached(redis, "project-folder-list-noattrib")
+    assert folder["id"] == "a"
+    assert "attrib" not in folder and "ownAttrib" not in folder
 
 
 def test_invalidate_drops_the_list(redis, folders):
@@ -133,6 +143,7 @@ def test_invalidate_drops_the_list(redis, folders):
     asyncio.run(rebuild_hierarchy_cache(PROJECT))
     asyncio.run(invalidate_hierarchy_cache(PROJECT))
     assert cached(redis) is None
+    assert f"project-folder-list-noattrib-{PROJECT}" not in redis
 
 
 def test_invalidate_during_rebuild_discards_it(redis, folders):
@@ -142,6 +153,7 @@ def test_invalidate_during_rebuild_discards_it(redis, folders):
     # the caller still gets its result, it is just not cached
     assert [f["id"] for f in result] == ["a", "b"]
     assert cached(redis) is None
+    assert f"project-folder-list-noattrib-{PROJECT}" not in redis
 
 
 def test_invalidate_before_rebuild_keeps_it(redis, folders):

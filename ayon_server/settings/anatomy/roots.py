@@ -12,24 +12,28 @@ class Root(BaseSettingsModel):
         title="Root name",
         regex="^[a-zA-Z0-9_]{1,}$",
         example="work",
+        scope=["studio", "project", "site"],
     )
 
     windows: str = SettingsField(
         "",
         title="Windows",
         example="C:/projects",
+        scope=["studio", "project", "site"],
     )
 
     linux: str = SettingsField(
         "",
         title="Linux",
         example="/mnt/share/projects",
+        scope=["studio", "project", "site"],
     )
 
     darwin: str = SettingsField(
         "",
         title="Darwin",
         example="/Volumes/projects",
+        scope=["studio", "project", "site"],
     )
 
 

@@ -121,6 +121,7 @@ async def get_user_default_view(
             owner=view_data["owner"],
             default_open=False,
             project=project,
+            studio_scope=project_name is None,
         )
         access_level = EntityAccessHelper.MANAGE
     except ForbiddenException as e:

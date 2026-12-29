@@ -31,10 +31,8 @@ async def get_current_user_profile(
     the user is still logged in.
     """
 
-    payload = user.payload
+    payload = user.as_user(user)
     payload.ui_exposure_level = await user.get_ui_exposure_level()
-    if payload.data:
-        payload.data.pop("supportToken", None)
     return payload
 
 

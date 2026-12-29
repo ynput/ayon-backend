@@ -56,6 +56,25 @@ def create_folder(project: TempProject, **data: Any) -> str:
     )
 
 
+@pytest.mark.parametrize("attrib", ["true", "false"])
+def test_response_encoding(project: TempProject, attrib: str):
+    """The cached list is gzipped: clients that don't accept gzip get it plain."""
+    create_folder(project)
+    responses = {}
+    for encoding in ("gzip", "identity"):
+        response = project.api.get(
+            f"/api/projects/{project.name}/folders",
+            params={"attrib": attrib},
+            headers={"Accept-Encoding": encoding},
+        )
+        assert response.status_code == 200, response.text
+        assert response.headers.get("content-encoding") == (
+            "gzip" if encoding == "gzip" else None
+        )
+        responses[encoding] = response.json()
+    assert responses["gzip"] == responses["identity"]
+
+
 def test_project_attrib_change(project: TempProject):
     folder_id = create_folder(project)
     width = folder_list(project)[folder_id]["attrib"]["resolutionWidth"]

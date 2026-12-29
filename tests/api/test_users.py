@@ -4,6 +4,15 @@ import uuid
 
 import httpx
 
+SECRETS = (
+    "password",
+    "apiKey",
+    "apiKeys",
+    "passwordResetRequest",
+    "supportToken",
+    "inviteRequest",
+)
+
 
 def test_get_user_hides_secrets(api: httpx.Client) -> None:
     """Reading another user never returns data that allows logging in as them."""
@@ -14,10 +23,36 @@ def test_get_user_hides_secrets(api: httpx.Client) -> None:
         response = api.get(f"/api/users/{name}")
         assert response.status_code == 200, response.text
         data = response.json()["data"]
-        for key in ("password", "apiKey", "apiKeys", "passwordResetRequest"):
-            assert key not in data
+        assert set(data).isdisjoint(SECRETS)
     finally:
         api.delete(f"/api/users/{name}")
+
+
+def test_own_record_hides_secrets(api: httpx.Client) -> None:
+    """Not even the user gets the data that allows logging in as them."""
+    name = api.get("/api/users/me").json()["name"]
+    for path in ("/api/users/me", f"/api/users/{name}", "/api/profile"):
+        response = api.get(path)
+        assert response.status_code == 200, response.text
+        assert set(response.json().get("data", {})).isdisjoint(SECRETS), path
+    response = api.get("/api/info")
+    assert response.status_code == 200, response.text
+    assert set(response.json()["user"].get("data", {})).isdisjoint(SECRETS)
+
+
+def test_sessions_hide_secrets(api: httpx.Client) -> None:
+    """Session endpoints return the user record without its secrets."""
+    response = api.post("/api/auth/sessions", json={})
+    assert response.status_code == 200, response.text
+    token = response.json()["token"]
+    try:
+        assert set(response.json()["user"].get("data", {})).isdisjoint(SECRETS)
+        response = api.get("/api/auth/sessions")
+        assert response.status_code == 200, response.text
+        for session in response.json():
+            assert set(session["user"].get("data", {})).isdisjoint(SECRETS)
+    finally:
+        api.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
 
 
 def test_manager_cannot_become_admin(api: httpx.Client) -> None:
@@ -41,6 +76,7 @@ def test_manager_cannot_become_admin(api: httpx.Client) -> None:
             json={"name": manager, "password": password},
         )
         assert response.status_code == 200, response.text
+        assert set(response.json()["user"].get("data", {})).isdisjoint(SECRETS)
         headers = {"Authorization": f"Bearer {response.json()['token']}"}
         with httpx.Client(base_url=api.base_url, headers=headers) as client:
             # Creating an admin (or service) user

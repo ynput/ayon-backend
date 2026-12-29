@@ -131,3 +131,22 @@ def test_force_allows_client_addon_changes(api: httpx.Client, bundle_name: str):
 
     patch_bundle(api, bundle_name, {"addons": {"core": core_version}})
     assert get_bundle(api, bundle_name)["addons"]["core"] == core_version
+
+
+def test_settings_missing_project_bundle_message(api: httpx.Client, bundle_name: str):
+    create_bundle(api, bundle_name)
+    project_bundle = f"__project__{bundle_name}__production"
+    response = api.get(
+        "/api/settings",
+        params={
+            "bundle_name": bundle_name,
+            "project_bundle_name": project_bundle,
+            "variant": "staging",
+            "summary": True,
+        },
+    )
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"] == (
+        f"Project bundle {project_bundle} not found"
+        " or not assigned to a project for staging"
+    )

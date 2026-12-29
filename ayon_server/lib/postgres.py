@@ -109,6 +109,7 @@ class Postgres:
     NotNullViolationError = asyncpg.exceptions.NotNullViolationError
     UniqueViolationError = asyncpg.exceptions.UniqueViolationError
     UndefinedTableError = asyncpg.exceptions.UndefinedTableError
+    InvalidSchemaNameError = asyncpg.exceptions.InvalidSchemaNameError
     LockNotAvailableError = asyncpg.exceptions.LockNotAvailableError
 
     #
