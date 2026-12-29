@@ -80,7 +80,9 @@ async def get_addon_project_settings(
     variant: str = Query("production"),
     as_version: str | None = Query(None, alias="as"),
 ) -> dict[str, Any]:
-    addon = get_settings_source_addon(addon_name, version, as_version)
+    addon = await get_settings_source_addon(
+        addon_name, version, as_version, project_name=project_name
+    )
 
     if site_id:
         settings = await addon.get_project_site_settings(
@@ -106,7 +108,9 @@ async def get_addon_project_overrides(
     variant: str = Query("production"),
     as_version: str | None = Query(None, alias="as"),
 ):
-    addon = get_settings_source_addon(addon_name, version, as_version)
+    addon = await get_settings_source_addon(
+        addon_name, version, as_version, project_name=project_name
+    )
     studio_settings = await addon.get_studio_settings(
         variant=variant,
         as_version=as_version,

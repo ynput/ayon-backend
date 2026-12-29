@@ -41,28 +41,33 @@ async def get_addon_settings_versions(
     addon_name: str,
     user: CurrentUser,
     project_name: str | None = Query(None, pattern=PROJECT_NAME_REGEX),
+    variant: str | None = Query(None),
 ) -> SettingsVersionsResponseModel:
     """Return the versions of the addon that have stored overrides.
 
     This includes versions whose package is no longer installed,
     so their settings can still be copied to an installed version.
+    With `variant`, only overrides stored for that variant are considered.
     """
 
     if not user.is_manager:
         raise ForbiddenException
 
-    query = """
-        SELECT DISTINCT addon_version FROM public.settings
-        WHERE addon_name = $1
-    """
+    conds = "WHERE addon_name = $1"
+    args = [addon_name]
+    if variant:
+        conds += " AND variant = $2"
+        args.append(variant)
+
+    query = f"SELECT DISTINCT addon_version FROM public.settings {conds}"
     if project_name:
         query += f"""
             UNION
             SELECT DISTINCT addon_version FROM project_{project_name}.settings
-            WHERE addon_name = $1
+            {conds}
         """
     try:
-        rows = await Postgres.fetch(query, addon_name)
+        rows = await Postgres.fetch(query, *args)
     except Postgres.UndefinedTableError:
         raise NotFoundException(f"Project {project_name} does not exist") from None
 
@@ -113,7 +118,11 @@ async def get_addon_studio_settings(
     can be read too, converted to the installed `as` version.
     """
 
-    addon = get_settings_source_addon(addon_name, addon_version, as_version)
+    # Copying project settings also reads the studio settings of the source
+    # version, which may have overrides stored only in the project.
+    addon = await get_settings_source_addon(
+        addon_name, addon_version, as_version, require_stored=False
+    )
 
     settings = await addon.get_studio_settings(variant=variant, as_version=as_version)
     if not settings:
@@ -178,7 +187,7 @@ async def get_addon_studio_overrides(
     if not user.is_manager:
         raise ForbiddenException
 
-    addon = get_settings_source_addon(addon_name, addon_version, as_version)
+    addon = await get_settings_source_addon(addon_name, addon_version, as_version)
     settings = await addon.get_studio_settings(variant=variant, as_version=as_version)
     if settings is None:
         return {}
