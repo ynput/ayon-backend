@@ -8,6 +8,7 @@ from ayon_server.entities.models.product import (
     ProductPatchModel,
     ProductPostModel,
 )
+from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
 from ayon_server.lib.postgres import Postgres
 from ayon_server.types import ProjectLevelEntityType
 
@@ -50,6 +51,21 @@ class ProductEntity(ProjectLevelEntity[ProductModel]):
         if self.product_base_type is None:
             self.product_base_type = self.product_type
 
+        if not insert:
+            res = await Postgres.fetchrow(
+                f"""
+                SELECT EXISTS (
+                    SELECT 1 FROM project_{self.project_name}.products
+                    WHERE id = $1 AND folder_id != $2
+                ) AS moved
+                """,
+                self.id,
+                self.folder_id,
+            )
+            if res["moved"]:
+                # its versions move to another folder
+                await self._invalidate_folder_list()
+
         await Postgres.execute(
             """
             INSERT INTO public.product_types (name)
@@ -58,6 +74,17 @@ class ProductEntity(ProjectLevelEntity[ProductModel]):
             """,
             self.product_type,
         )
+
+    async def delete(self, *args: Any, **kwargs: Any) -> bool:
+        async with Postgres.transaction():
+            # its versions are deleted with it
+            await self._invalidate_folder_list()
+            return await super().delete(*args, **kwargs)
+
+    async def _invalidate_folder_list(self) -> None:
+        """Drop the cached folder list (it shows which folders have versions)."""
+        project_name = self.project_name
+        await Postgres.on_commit(lambda: invalidate_hierarchy_cache(project_name))
 
     async def ensure_create_access(self, user, **kwargs) -> None:
         if user.is_manager:

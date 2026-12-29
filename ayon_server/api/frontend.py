@@ -13,22 +13,24 @@ NO_CACHE = {"remoteEntry.js"}
 
 
 @cache
-def get_index() -> fastapi.responses.HTMLResponse:
+def read_index() -> str:
     # Index.html file is read from the server cache
     # to avoid reading it from the disk on every request
     # It is very small and shouldn't change during runtime
-    # But we don't want to cache it in the browser,
-    # because of the hashes of js and css files
-    # - when they change, the browser should reload the index.html
-
-    frontend_dir = ayonconfig.frontend_dir
-    index_path = os.path.join(frontend_dir, "index.html")
+    index_path = os.path.join(ayonconfig.frontend_dir, "index.html")
     if not os.path.isfile(index_path):
-        content = "frontend not found"
+        return "frontend not found"
     with open(index_path) as file:
-        content = file.read()
+        return file.read()
+
+
+def get_index() -> fastapi.responses.HTMLResponse:
+    # A new response every time: middlewares modify it (e.g. cookies),
+    # so a cached one would leak those changes to every other request.
+    # Not cached in the browser either, because of the hashes of js and css
+    # files - when they change, the browser should reload the index.html
     return fastapi.responses.HTMLResponse(
-        content, headers={"Cache-Control": "no-cache"}
+        read_index(), headers={"Cache-Control": "no-cache"}
     )
 
 

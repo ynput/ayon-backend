@@ -42,10 +42,10 @@ def test_folder_type_names_are_escaped():
 
 def test_enum_attribute_is_sorted_in_enum_order():
     assert attrib_sort_case("priority") == (
-        "CASE WHEN tasks.attrib->>'priority' = 'urgent' THEN 0"
-        " WHEN tasks.attrib->>'priority' = 'high' THEN 1"
-        " WHEN tasks.attrib->>'priority' = 'normal' THEN 2"
-        " WHEN tasks.attrib->>'priority' = 'low' THEN 3 ELSE 4 END"
+        "CASE WHEN tasks.attrib->>'priority' = 'low' THEN 0"
+        " WHEN tasks.attrib->>'priority' = 'normal' THEN 1"
+        " WHEN tasks.attrib->>'priority' = 'high' THEN 2"
+        " WHEN tasks.attrib->>'priority' = 'urgent' THEN 3 ELSE 4 END"
     )
 
 
@@ -58,6 +58,21 @@ def test_enum_values_are_escaped(monkeypatch: pytest.MonkeyPatch):
         " WHEN tasks.attrib->>'custom' = 'x'' THEN 0 END; DROP TABLE users; --'"
         " THEN 1 ELSE 2 END"
     )
+
+
+@pytest.mark.parametrize(
+    "attr_type, expected",
+    [
+        ("string", "tasks.attrib->>'custom'"),
+        ("list_of_strings", "tasks.attrib->>'custom'"),
+        ("datetime", "(tasks.attrib->>'custom')::timestamptz"),
+        ("float", "(tasks.attrib->>'custom')::double precision"),
+    ],
+)
+def test_attribute_type(monkeypatch: pytest.MonkeyPatch, attr_type: str, expected: str):
+    attr_data = {"type": attr_type}
+    monkeypatch.setattr(sorting.attribute_library, "by_name", lambda name: attr_data)
+    assert attrib_sort_case("custom") == expected
 
 
 def test_invalid_attribute_name():

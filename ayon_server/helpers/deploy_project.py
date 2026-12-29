@@ -51,6 +51,12 @@ def anatomy_to_project_data(anatomy: Anatomy) -> dict[str, Any]:
         exclude_none=True,
     )
 
+    config["reviewables"] = anatomy.reviewables.model_dump(
+        exclude_defaults=True,
+        exclude_unset=True,
+        exclude_none=True,
+    )
+
     templates = anatomy.templates.model_dump()
     for template_type in (
         "work",

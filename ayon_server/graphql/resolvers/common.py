@@ -84,10 +84,10 @@ def argdesc(
     )
 
 
-def sortdesc(sort_options: dict[str, str]) -> StrawberryArgumentAnnotation:
+def sortdesc(sort_options: Iterable[str]) -> StrawberryArgumentAnnotation:
     """Return a textual description for sorting argument"""
     description = (
-        f"Sort by one or more of {', '.join(sort_options.keys())}. "
+        f"Sort by one or more of {', '.join(sort_options)}. "
         "Multiple keys are applied in order of precedence. "
         "Prefix a key with '-' to sort it in descending order. "
         "A single string is accepted as well."
@@ -326,6 +326,40 @@ def create_child_folder_ctes(
     ]
 
 
+def latest_comments_sql(project_name: str, entity_type: str, entity_id: str) -> str:
+    """Subquery returning the 5 latest comments of an entity as json.
+
+    `entity_id` is the SQL expression of the outer row's id, e.g. "tasks.id".
+    """
+    return f"""
+        (
+            SELECT json_agg(
+                json_build_object(
+                    'activity_id', activity_id,
+                    'body', body,
+                    'author', author,
+                    'created_at', created_at
+                )
+                ORDER BY created_at DESC
+            )
+            FROM (
+                SELECT
+                    activity_id,
+                    body,
+                    activity_data->>'author' AS author,
+                    created_at
+                FROM project_{project_name}.activity_feed
+                WHERE activity_type = 'comment'
+                AND entity_type = '{entity_type}'
+                AND reference_type = 'origin'
+                AND entity_id = {entity_id}
+                ORDER BY created_at DESC
+                LIMIT 5
+            ) latest_comments
+        )
+    """
+
+
 def get_product_fields_block(
     product_alias: str = "products",
 ) -> tuple[list[str], list[str]]:
@@ -488,6 +522,8 @@ async def resolve[R](
                 )
             except ForbiddenException:
                 continue
+            # The edge replaces the cursor of an item the user can't access
+            last_cursor = edge.cursor
             edges.append(edge)
 
         if count and count == len(edges):

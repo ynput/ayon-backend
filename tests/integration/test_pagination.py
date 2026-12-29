@@ -25,6 +25,8 @@ ROWS = [
     ("09", "b", None, '{"fps": "24"}'),
     ("10", None, 1, "{}"),
     ("11", "c", 3, '{"fps": "30"}'),
+    # a text that looks like a timestamp
+    ("12", "2024-01-01T00:00:00Z", 3, "{}"),
 ]
 
 SORTINGS = [
@@ -33,6 +35,7 @@ SORTINGS = [
     ["(t.data->>'fps')", "t.id"],
     ["t.label", "t.num", "t.id"],
     ["t.num", "t.label", "t.id"],
+    ["('2024-01-0' || t.num)::timestamptz", "t.id"],
     # "-" prefix: descending order
     ["-t.label", "t.id"],
     ["-t.num", "t.label", "t.id"],

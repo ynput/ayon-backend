@@ -1,13 +1,61 @@
 import copy
 from typing import Any, Literal
 
-from ayon_server.addons import AddonLibrary
+from ayon_server.addons import AddonLibrary, BaseServerAddon
 from ayon_server.exceptions import NotFoundException
+from ayon_server.lib.postgres import Postgres
 from ayon_server.models.field_info import get_field_extra
 from ayon_server.settings import BaseSettingsModel
 from ayon_server.settings.set_addon_settings import set_addon_settings
 from ayon_server.types import Field, OPModel
 from ayon_server.utils import dict_remove_path
+
+
+async def get_settings_source_addon(
+    addon_name: str,
+    addon_version: str,
+    as_version: str | None = None,
+    *,
+    project_name: str | None = None,
+    require_stored: bool = True,
+) -> BaseServerAddon:
+    """Return the addon to read stored settings of `addon_version` from.
+
+    When `addon_version` is installed, that addon is returned. When it is
+    not installed (its package was removed, but its settings are still in
+    the database), the settings can still be read as an installed
+    `as_version`: defaults and the override conversion then come from the
+    target addon, and the source version only selects the stored rows.
+    For that case a shallow copy of the target addon is returned, with its
+    version set to `addon_version`. It is only used for reading.
+
+    A version that is not installed must have settings stored in the studio
+    or in `project_name`, unless `require_stored` is False.
+    """
+
+    try:
+        return AddonLibrary.addon(addon_name, addon_version)
+    except NotFoundException:
+        if not as_version or as_version == addon_version:
+            raise
+
+    source_addon = copy.copy(AddonLibrary.addon(addon_name, as_version))
+    source_addon.version = addon_version
+
+    if require_stored:
+        conds = "WHERE addon_name = $1 AND addon_version = $2"
+        query = f"SELECT 1 FROM public.settings {conds}"
+        if project_name:
+            for table in ("settings", "project_site_settings"):
+                query += f" UNION ALL SELECT 1 FROM project_{project_name}.{table} "
+                query += conds
+        if not await Postgres.fetchrow(f"{query} LIMIT 1", addon_name, addon_version):
+            raise NotFoundException(
+                f"Addon {addon_name} {addon_version} is not installed "
+                "and has no stored settings"
+            )
+
+    return source_addon
 
 
 class ModifyOverridesRequestModel(OPModel):

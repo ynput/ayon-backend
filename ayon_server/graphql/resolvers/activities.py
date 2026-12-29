@@ -4,6 +4,7 @@ from typing import Annotated
 
 from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.entities import ProjectEntity
+from ayon_server.exceptions import ForbiddenException
 from ayon_server.graphql.connections import ActivitiesConnection
 from ayon_server.graphql.edges import ActivityEdge
 from ayon_server.graphql.nodes.activity import ActivityNode
@@ -14,12 +15,17 @@ from ayon_server.graphql.resolvers.common import (
     ARGLast,
     argdesc,
     create_folder_access_list,
+    folder_subtree_condition,
     resolve,
 )
 from ayon_server.graphql.resolvers.pagination import create_pagination
 from ayon_server.graphql.types import Info
 from ayon_server.sqlfilter import QueryFilter, build_filter
-from ayon_server.types import validate_name_list
+from ayon_server.types import (
+    validate_name_list,
+    validate_status_list,
+    validate_type_name_list,
+)
 from ayon_server.utils import SQLTool
 
 ACTIVITY_FEED_ALLOWED_KEYS = [
@@ -40,6 +46,43 @@ ACTIVITY_FEED_ALLOWED_KEYS = [
     "entity_path",
     "creation_order",
 ]
+
+
+def get_activity_entity_join(project_name: str) -> str:
+    """Join the folder path, status, task type and product type of the entity
+    each activity is on (`activity_entity`). Other entity types join nothing.
+    """
+    schema = f"project_{project_name}"
+    return f"""
+        LEFT JOIN LATERAL (
+            SELECT e.path AS folder_path, f.status,
+                NULL AS task_type, NULL AS product_type
+            FROM {schema}.folders f
+            JOIN {schema}.exported_attributes e ON e.folder_id = f.id
+            WHERE activity_feed.entity_type = 'folder'
+            AND f.id = activity_feed.entity_id
+            UNION ALL
+            SELECT e.path, t.status, t.task_type, NULL
+            FROM {schema}.tasks t
+            JOIN {schema}.exported_attributes e ON e.folder_id = t.folder_id
+            WHERE activity_feed.entity_type = 'task'
+            AND t.id = activity_feed.entity_id
+            UNION ALL
+            SELECT e.path, p.status, NULL, p.product_type
+            FROM {schema}.products p
+            JOIN {schema}.exported_attributes e ON e.folder_id = p.folder_id
+            WHERE activity_feed.entity_type = 'product'
+            AND p.id = activity_feed.entity_id
+            UNION ALL
+            SELECT e.path, v.status, t.task_type, p.product_type
+            FROM {schema}.versions v
+            JOIN {schema}.products p ON p.id = v.product_id
+            JOIN {schema}.exported_attributes e ON e.folder_id = p.folder_id
+            LEFT JOIN {schema}.tasks t ON t.id = v.task_id
+            WHERE activity_feed.entity_type = 'version'
+            AND v.id = activity_feed.entity_id
+        ) AS activity_entity ON TRUE
+    """
 
 
 async def get_activities(
@@ -77,6 +120,21 @@ async def get_activities(
     ] = None,
     authors: Annotated[
         list[str] | None, argdesc("Filter for activities based on author names")
+    ] = None,
+    folder_ids: Annotated[
+        list[str] | None,
+        argdesc("Activities on these folders and on everything under them"),
+    ] = None,
+    entity_statuses: Annotated[
+        list[str] | None, argdesc("Activities on entities with these statuses")
+    ] = None,
+    task_types: Annotated[
+        list[str] | None,
+        argdesc("Activities on tasks of these types and on their versions"),
+    ] = None,
+    product_types: Annotated[
+        list[str] | None,
+        argdesc("Activities on products of these types and on their versions"),
     ] = None,
     filter: Annotated[
         str | None, argdesc("Filter activities using QueryFilter")
@@ -270,8 +328,14 @@ async def get_activities(
             # so can see only activities without category
             sql_conditions.append("activity_data->>'category' IS NULL")
 
-        access_list = await create_folder_access_list(root, info)
-        if access_list is not None:
+        try:
+            access_list = await create_folder_access_list(root, info)
+        except ForbiddenException:
+            # no readable folder: drop rows instead of failing the whole query
+            access_list = []
+        if access_list == []:
+            sql_conditions.append("FALSE")
+        elif access_list is not None:
             origin_id = "(activity_data->'origin'->>'id')::UUID"
             sql_joins.append(
                 f"""
@@ -338,6 +402,49 @@ async def get_activities(
     if authors:
         authors_array = SQLTool.array(authors, curly=True)
         sql_conditions.append(f"activity_data->>'author' = ANY({authors_array})")
+
+    #
+    # Filters by the entity the activity is on
+    #
+
+    entity_conditions = []
+
+    if folder_ids is not None:
+        if not folder_ids:
+            return ActivitiesConnection()
+        entity_conditions.append(
+            await folder_subtree_condition(
+                project_name, folder_ids, "activity_entity.folder_path"
+            )
+        )
+
+    if entity_statuses is not None:
+        if not entity_statuses:
+            return ActivitiesConnection()
+        validate_status_list(entity_statuses)
+        entity_conditions.append(
+            f"activity_entity.status IN {SQLTool.array(entity_statuses)}"
+        )
+
+    if task_types is not None:
+        if not task_types:
+            return ActivitiesConnection()
+        validate_type_name_list(task_types)
+        entity_conditions.append(
+            f"activity_entity.task_type IN {SQLTool.array(task_types)}"
+        )
+
+    if product_types is not None:
+        if not product_types:
+            return ActivitiesConnection()
+        validate_type_name_list(product_types)
+        entity_conditions.append(
+            f"activity_entity.product_type IN {SQLTool.array(product_types)}"
+        )
+
+    if entity_conditions:
+        sql_joins.append(get_activity_entity_join(project_name))
+        sql_conditions.extend(entity_conditions)
 
     if filter:
         fdata = json.loads(filter)

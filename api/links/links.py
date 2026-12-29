@@ -11,6 +11,7 @@ from ayon_server.api.dependencies import (
 )
 from ayon_server.api.responses import EmptyResponse, EntityIdResponse
 from ayon_server.entities.models.submodels import LinkTypeModel
+from ayon_server.entities.project import clear_project_caches
 from ayon_server.events import EventStream
 from ayon_server.exceptions import (
     BadRequestException,
@@ -20,7 +21,6 @@ from ayon_server.exceptions import (
 )
 from ayon_server.helpers.get_entity_class import get_entity_class
 from ayon_server.lib.postgres import Postgres
-from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
 from ayon_server.settings.anatomy.link_types import default_link_type_names
 from ayon_server.types import Field, OPModel
@@ -114,8 +114,7 @@ async def save_link_type(
         request_model.data,
     )
 
-    await Redis.delete("project-data", project_name)
-    await Redis.delete("project-anatomy", project_name)
+    await clear_project_caches(project_name)
 
     return EmptyResponse()
 
@@ -145,8 +144,7 @@ async def delete_link_type(
         """
     await Postgres.execute(query, link_type_name)
 
-    await Redis.delete("project-data", project_name)
-    await Redis.delete("project-anatomy", project_name)
+    await clear_project_caches(project_name)
 
     return EmptyResponse()
 

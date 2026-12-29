@@ -336,3 +336,43 @@ async def _search_applies_user_access() -> None:
 
 def test_search_applies_user_access(run) -> None:
     _rolled_back(run, _search_applies_user_access())
+
+
+async def _reviewables_only_filters_before_the_limit() -> None:
+    from ayon_server.entity_search import backfill
+    from ayon_server.entity_search.search import search
+
+    async with Postgres.transaction():
+        ids = await _create_project()
+        await backfill(PROJECT)
+
+        # v001 ranks above v1000 (shorter literals), only v1000 has a reviewable
+        activity_id = create_uuid()
+        await Postgres.execute(
+            "INSERT INTO activities (id, activity_type, body)"
+            " VALUES ($1, 'reviewable', '')",
+            activity_id,
+        )
+        await Postgres.execute(
+            "INSERT INTO activity_references"
+            " (id, activity_id, reference_type, entity_type, entity_id)"
+            " VALUES ($1, $2, 'origin', 'version', $3)",
+            create_uuid(),
+            activity_id,
+            ids["v1000"],
+        )
+
+        async def top(**kwargs) -> tuple[str, bool]:
+            rows = await search(
+                None, PROJECT, "rendermain", entity_types=["version"], limit=1, **kwargs
+            )
+            assert len(rows) == 1
+            return rows[0]["entity_id"], rows[0]["has_reviewables"]
+
+        assert await top() == (ids["v1"], False)
+        assert await top(reviewables_only=True) == (ids["v1000"], True)
+        raise Rollback()
+
+
+def test_reviewables_only_filters_before_the_limit(run) -> None:
+    _rolled_back(run, _reviewables_only_filters_before_the_limit())

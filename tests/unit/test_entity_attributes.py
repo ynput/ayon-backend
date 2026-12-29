@@ -7,14 +7,18 @@ Uses the default attributes (see conftest.py), e.g. `fps` (float) and
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from pydantic import ValidationError
 
 from ayon_server.attributes.fix_attribute_values import invalid_values
 from ayon_server.attributes.models import AttributeData
-from ayon_server.attributes.validate_attribute_data import validate_attribute_data
+from ayon_server.attributes.validate_attribute_data import (
+    AVAILABLE_CONSTRAINTS,
+    LIMITS,
+    validate_attribute_data,
+)
 from ayon_server.entities import (
     FolderEntity,
     ProjectEntity,
@@ -27,6 +31,7 @@ from ayon_server.entities.models.generator import generate_model
 from ayon_server.exceptions import BadRequestException
 from ayon_server.graphql.utils import process_attrib_data
 from ayon_server.helpers.get_entity_class import get_entity_class
+from ayon_server.types import AttributeType
 
 FOLDER = {"name": "shot010", "folder_type": "Shot"}
 MANAGER: Any = SimpleNamespace(is_guest=False, is_manager=True)
@@ -268,6 +273,17 @@ class TestAttributeDefinitions:
                 "rating",
                 AttributeData(type="integer", title="Rating", default=-1, ge=0),
             )
+
+    @pytest.mark.parametrize("attr_type", get_args(AttributeType))
+    def test_limits_must_fit_the_attribute_type(self, attr_type):
+        for limit in LIMITS:
+            value = "^.*$" if limit == "regex" else 1
+            fdef = AttributeData(type=attr_type, title="X", **{limit: value})
+            if limit in AVAILABLE_CONSTRAINTS[attr_type]:
+                validate_attribute_data("limited", fdef)
+            else:
+                with pytest.raises(BadRequestException, match="cannot use"):
+                    validate_attribute_data("limited", fdef)
 
     @pytest.mark.parametrize("name", ["model_config", "model_dump", "json"])
     def test_reserved_attribute_names(self, name):

@@ -13,6 +13,7 @@ from ayon_server.exceptions import AyonException, ForbiddenException
 from ayon_server.graphql.nodes.common import BaseNode
 from ayon_server.graphql.resolvers.common import argdesc
 from ayon_server.graphql.resolvers.field_stats import MetricTargetInput
+from ayon_server.graphql.resolvers.pagination import encode_row_cursor
 from ayon_server.graphql.types import BaseConnection, BaseEdge, ColumnStats, Info
 from ayon_server.graphql.utils import attrib_to_json, process_attrib_data
 from ayon_server.helpers.entity_access import EntityAccessHelper
@@ -170,10 +171,14 @@ class EntityListItemEdge(BaseEdge):
 
         folder_path = record.get("folder_path", "")
         node_access_forbidden = False
+        cursor = record["cursor"]
         if access_checker := (context or {}).get("access_checker"):
             if folder_path and not access_checker[folder_path]:
                 logger.trace(f"Access denied for {folder_path}")
                 node_access_forbidden = True
+                # Its sort values would leak the hidden entity's data:
+                # the cursor refers to the item by ID instead
+                cursor = encode_row_cursor(record["id"])
 
         return cls(
             project_name=project_name,
@@ -187,7 +192,7 @@ class EntityListItemEdge(BaseEdge):
             updated_by=record["updated_by"],
             created_at=record["created_at"],
             updated_at=record["updated_at"],
-            cursor=record["cursor"],
+            cursor=cursor,
             _data=record["data"],
             _attrib=record["attrib"],
             _list_attributes=context.get("list_attributes", {}).get(

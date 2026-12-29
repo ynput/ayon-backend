@@ -6,7 +6,6 @@ from typing import Any
 from ayon_server.helpers.project_list import get_project_list
 from ayon_server.initialize import ayon_init
 from ayon_server.lib.postgres import Postgres
-from ayon_server.lib.redis import Redis
 from ayon_server.logging import critical_error, log_traceback, logger
 from ayon_server.version import __version__ as server_version
 from setup.access_groups import deploy_access_groups
@@ -148,6 +147,7 @@ async def main(force: bool | None = None) -> None:
     # Attributes may have changed, so we need to rebuild
     # existing hierarchies.
 
+    from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
     from ayon_server.helpers.inherited_attributes import rebuild_inherited_attributes
 
     project_list = await get_project_list(force_load=True)
@@ -159,7 +159,7 @@ async def main(force: bool | None = None) -> None:
             await rebuild_inherited_attributes(project.name)
             # The folder list cache holds the old inherited values,
             # it is rebuilt on the next request
-            await Redis.delete("project-folders", project.name)
+            await invalidate_hierarchy_cache(project.name)
         except Exception:
             log_traceback(
                 f"Unable to rebuild attributes for {project.name}. "

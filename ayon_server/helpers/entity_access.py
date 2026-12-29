@@ -33,13 +33,17 @@ class EntityAccessHelper:
         project: ProjectEntity | None = None,
         default_open: bool = True,
         ignore_manager: bool = False,
+        studio_scope: bool = False,
     ) -> None:
         """Raise ForbiddenException when the user lacks the access level.
 
         `ignore_manager` checks the entity's sharing settings only, without the
         access managers and admins get from their role.
+
+        `studio_scope` marks a studio-wide entity (no project), such as a studio
+        view: the user's access groups in any project count.
         """
-        _ = access, user, level, owner, ignore_manager
+        _ = access, user, level, owner, ignore_manager, studio_scope
 
         if owner and user.name == owner:
             return

@@ -83,3 +83,26 @@ async def test_activate_addon(
     else:
         assert dispatched == []
         assert worker.restart_needed
+
+
+async def test_activate_addon_without_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Outside a server (maintenance CLI) the unpacked version is still hot-loaded"""
+    dispatched: list[str] = []
+
+    async def dispatch(topic: str, **kwargs: Any) -> str:
+        dispatched.append(topic)
+        return "id"
+
+    (tmp_path / "foo" / "1.0.0").mkdir(parents=True)
+    monkeypatch.setattr(installer.EventStream, "dispatch", dispatch)
+    monkeypatch.setattr(installer, "get_addons_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(AddonLibrary, "get_addons_dir", lambda self: str(tmp_path))
+    monkeypatch.setattr(AddonLibrary, "_instance", None)
+
+    worker = installer.BackgroundInstaller()
+    await worker.activate_addon(AddonZipInfo(name="foo", version="1.0.0"), False)
+
+    assert dispatched == ["addon.hot_load"]
+    assert not worker.restart_needed

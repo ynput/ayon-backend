@@ -1,18 +1,25 @@
 import asyncio
 import datetime
+import gzip
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from fastapi import Query, Response
+from fastapi import Query, Request, Response
 
 from ayon_server.access.utils import AccessChecker
 from ayon_server.api.dependencies import AllowGuests, CurrentUser, ProjectName
-from ayon_server.helpers.hierarchy_cache import rebuild_hierarchy_cache
+from ayon_server.helpers.hierarchy_cache import (
+    FOLDER_LIST_NO_ATTRIB_NS,
+    FOLDER_LIST_NS,
+    NO_ATTRIB_KEYS,
+    compress_folder_list,
+    rebuild_hierarchy_cache,
+)
 from ayon_server.lib.redis import Redis
 from ayon_server.logging import logger
 from ayon_server.types import OPModel, VisibilityOptions
-from ayon_server.utils import RequestCoalescer, camelize, json_dumps, json_loads
+from ayon_server.utils import RequestCoalescer, json_dumps, json_loads
 
 from .router import router
 
@@ -47,7 +54,7 @@ def _build_response(
 
         if attrib_whitelist == set():
             # sligthly faster than copying
-            return {k: v for k, v in folder.items() if k not in ("attrib", "ownAttrib")}
+            return {k: v for k, v in folder.items() if k not in NO_ATTRIB_KEYS}
 
         _filtered_attribs = {
             k: v for k, v in folder["attrib"].items() if k in attrib_whitelist
@@ -122,24 +129,28 @@ class FolderListLoader:
 
     async def _load_folders(self, project_name: str) -> list[dict[str, Any]]:
         logger.trace(f"Loading folders for project {project_name}")
-        camelize_memo = {}
-
-        def camelize_memoized(src: str) -> str:
-            if src not in camelize_memo:
-                camelize_memo[src] = camelize(src)
-            return camelize_memo[src]
-
-        def process_record(record: dict[str, Any]) -> dict[str, Any]:
-            return {camelize_memoized(k): v for k, v in record.items()}
-
-        entities_data = await Redis.get("project-folders", project_name)
+        entities_data = await Redis.get(FOLDER_LIST_NS, project_name)
         if entities_data is None:
-            folder_list = await rebuild_hierarchy_cache(project_name)
-        else:
-            folder_list = json_loads(entities_data)
+            return await rebuild_hierarchy_cache(project_name)
+        body = await asyncio.to_thread(gzip.decompress, entities_data)
+        return json_loads(body)["folders"]
 
-        assert isinstance(folder_list, list)
-        return [process_record(record) for record in folder_list]
+    async def get_cached_response(self, project_name: str, attrib: bool) -> bytes:
+        """Return the gzipped response listing all folders, as cached."""
+        ns = FOLDER_LIST_NS if attrib else FOLDER_LIST_NO_ATTRIB_NS
+        if (data := await Redis.get(ns, project_name)) is not None:
+            return data
+        # concurrent requests share one rebuild, which caches the response
+        folder_list = await self.get_folder_list(project_name)
+        if (data := await Redis.get(ns, project_name)) is not None:
+            return data
+        # invalidated during the rebuild, so it was not cached
+        if not attrib:
+            folder_list = [
+                {k: v for k, v in folder.items() if k not in NO_ATTRIB_KEYS}
+                for folder in folder_list
+            ]
+        return await compress_folder_list(folder_list)
 
     async def build_response(
         self,
@@ -169,6 +180,7 @@ folder_list_loader = FolderListLoader()
     dependencies=[AllowGuests],
 )
 async def get_folder_list(
+    request: Request,
     user: CurrentUser,
     project_name: ProjectName,
     attrib: bool = Query(False, description="Include folder attributes"),
@@ -199,13 +211,9 @@ async def get_folder_list(
     # several megabytes in size, so we need to be careful  not to block other
     # requests while fetching the list and processing the result.
     #
-    # Folder list is fetched from redis, where it is stored as JSON in a
-    # very similar manner we need to return, but:
-    #
-    # - for top level keys, it uses snake_case notation as used in the database
-    #   instead of camelCase as used in the frontend.
-    # - all folders are stored there, so we need to filter out the ones the user
-    #   does not have access to. So we cannot avoid parsing the JSON, solving the ACL
+    # Folder list is cached in redis as the gzipped response (see hierarchy_cache).
+    # Users who can read all folders get it as it is, for others it is parsed
+    # to filter out the folders they cannot access.
 
     if user.is_guest:
         # We allow access to this endpoint for guest users
@@ -228,14 +236,6 @@ async def get_folder_list(
     elapsed_time = time.perf_counter() - start_time
     logger.trace(f"Loaded folder access list in {elapsed_time:.3f} seconds")
 
-    start_time = time.perf_counter()
-    entities = await folder_list_loader.get_folder_list(project_name)
-    elapsed_time = time.perf_counter() - start_time
-    ent_count = len(entities)
-    me = f"{ent_count} folders {'with' if attrib else 'without'} attr of {project_name}"
-    detail = f"{me} fetched in {elapsed_time:.3f} seconds"
-    logger.trace(detail)
-
     attrib_whitelist: set[str] | None = None
     if not attrib:
         attrib_whitelist = set()
@@ -246,6 +246,19 @@ async def get_folder_list(
             attrib_whitelist = set(perms.attrib_read.attributes)
             logger.debug(f"{user} {project_name} attrib whitelist {attrib_whitelist}")
 
+    if access_checker.is_none and visibility == "all" and not attrib_whitelist:
+        # Nothing to filter out: no need to parse the cached list
+        data = await folder_list_loader.get_cached_response(
+            project_name, attrib_whitelist is None
+        )
+        headers = {"Vary": "Accept-Encoding"}
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            headers["Content-Encoding"] = "gzip"
+        else:
+            data = await asyncio.to_thread(gzip.decompress, data)
+        return Response(data, media_type="application/json", headers=headers)
+
+    entities = await folder_list_loader.get_folder_list(project_name)
     return await folder_list_loader.build_response(
         entities, access_checker, attrib_whitelist, visibility=visibility
     )
