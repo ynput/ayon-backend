@@ -25,7 +25,7 @@ import io
 import math
 import os
 import time
-from typing import Any, TypedDict, TypeGuard
+from typing import Any, NotRequired, TypedDict, TypeGuard
 
 import aiofiles
 import aiofiles.tempfile
@@ -119,6 +119,7 @@ class FilmstripInfo(TypedDict):
     frameWidth: int
     frameHeight: int
     frameSize: int  # max frame size the filmstrip was created with
+    size: NotRequired[int]  # image size in bytes (missing in older records)
 
 
 class FilmstripError(AyonException):
@@ -441,6 +442,7 @@ async def create_filmstrip(
         "frameWidth": frame_width,
         "frameHeight": frame_height,
         "frameSize": frame_size,
+        "size": len(payload),
     }
     return payload, info
 

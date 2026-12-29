@@ -281,7 +281,9 @@ class CloudUtils:
             if ayonconfig.offline_mode:
                 raise ServiceUnavailableException()
 
-            async with httpx.AsyncClient(timeout=ayonconfig.http_timeout) as client:
+            # Short timeout: callers wait for it, and an unreachable cloud
+            # must not hang them (the failure is cached for 10 minutes)
+            async with httpx.AsyncClient(timeout=5) as client:
                 res = await client.get(
                     f"{ayonconfig.ynput_cloud_api_url}/api/v1/me",
                     headers=headers,

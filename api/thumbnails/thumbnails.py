@@ -6,6 +6,8 @@ from ayon_server.api.dependencies import (
     CurrentUser,
     FolderID,
     NoTraces,
+    PathEntityID,
+    PathProjectLevelEntityType,
     ProjectName,
     TaskID,
     ThumbnailContentType,
@@ -19,11 +21,14 @@ from ayon_server.entities.user import UserEntity
 from ayon_server.entities.version import VersionEntity
 from ayon_server.entities.workfile import WorkfileEntity
 from ayon_server.exceptions import (
+    BadRequestException,
     ForbiddenException,
     NotFoundException,
 )
 from ayon_server.files import Storages
 from ayon_server.helpers.filmstrip import FilmstripModel, get_entity_filmstrip
+from ayon_server.helpers.get_entity_class import get_entity_class
+from ayon_server.helpers.preview import get_file_still
 from ayon_server.helpers.project_list import get_project_info
 from ayon_server.helpers.thumbnails import (
     PlaceholderOption,
@@ -362,6 +367,53 @@ async def create_version_thumbnail(
         mime=content_type,
         user_name=user.name,
         entity=version,
+    )
+    return CreateThumbnailResponseModel(
+        id=thumbnail_id,
+        affected_entities=affected_entities,
+    )
+
+
+class EntityThumbnailFromFileRequestModel(OPModel):
+    file_id: str = Field(..., title="Video file ID", **EntityID.META)
+    timestamp: float = Field(0.0, title="Time of the frame in seconds", ge=0)
+
+
+@router.post("/projects/{project_name}/{entity_type}/{entity_id}/thumbnail/fromFile")
+async def create_entity_thumbnail_from_file(
+    payload: EntityThumbnailFromFileRequestModel,
+    user: CurrentUser,
+    project_name: ProjectName,
+    entity_type: PathProjectLevelEntityType,
+    entity_id: PathEntityID,
+) -> CreateThumbnailResponseModel:
+    """Set an entity thumbnail from a frame of a video file."""
+
+    if entity_type not in ("folder", "task", "version", "workfile"):
+        raise BadRequestException(
+            f"Entity type {entity_type} does not support thumbnail from file"
+        )
+
+    entity_class = get_entity_class(entity_type)
+    entity = await entity_class.load(project_name, entity_id)
+
+    assert isinstance(
+        entity,
+        FolderEntity | TaskEntity | VersionEntity | WorkfileEntity,
+    )
+
+    await entity.ensure_update_access(user, thumbnail_only=entity_type == "folder")
+
+    frame = await get_file_still(project_name, payload.file_id, payload.timestamp)
+
+    thumbnail_id = EntityID.create()
+    affected_entities = await store_thumbnail(
+        project_name=project_name,
+        thumbnail_id=thumbnail_id,
+        payload=frame,
+        mime="image/jpeg",
+        user_name=user.name,
+        entity=entity,
     )
     return CreateThumbnailResponseModel(
         id=thumbnail_id,

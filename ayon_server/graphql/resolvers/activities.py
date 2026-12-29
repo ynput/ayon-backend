@@ -4,6 +4,7 @@ from typing import Annotated
 
 from ayon_server.activities.activity_categories import ActivityCategories
 from ayon_server.entities import ProjectEntity
+from ayon_server.exceptions import ForbiddenException
 from ayon_server.graphql.connections import ActivitiesConnection
 from ayon_server.graphql.edges import ActivityEdge
 from ayon_server.graphql.nodes.activity import ActivityNode
@@ -270,8 +271,14 @@ async def get_activities(
             # so can see only activities without category
             sql_conditions.append("activity_data->>'category' IS NULL")
 
-        access_list = await create_folder_access_list(root, info)
-        if access_list is not None:
+        try:
+            access_list = await create_folder_access_list(root, info)
+        except ForbiddenException:
+            # no readable folder: drop rows instead of failing the whole query
+            access_list = []
+        if access_list == []:
+            sql_conditions.append("FALSE")
+        elif access_list is not None:
             origin_id = "(activity_data->'origin'->>'id')::UUID"
             sql_joins.append(
                 f"""
