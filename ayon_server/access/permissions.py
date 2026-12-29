@@ -207,6 +207,14 @@ class StudioManagementPermissions(BaseSettingsModel):
 
 
 class ProjectManagementPermissions(BaseSettingsModel):
+    manage: bool = SettingsField(
+        False,
+        title="Project management",
+        description=(
+            "Grant manager rights within this project, including anatomy and addon "
+            "settings, but not project access administration or studio management"
+        ),
+    )
     anatomy: int = SettingsField(
         0,
         title="Project anatomy",

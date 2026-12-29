@@ -240,7 +240,7 @@ async def get_folder_list(
     if not attrib:
         attrib_whitelist = set()
 
-    elif not user.is_manager:
+    elif not (user.is_manager or user.is_project_manager(project_name)):
         perms = user.permissions(project_name=project_name)
         if perms.attrib_read.enabled:
             attrib_whitelist = set(perms.attrib_read.attributes)

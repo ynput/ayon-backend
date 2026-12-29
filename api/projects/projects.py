@@ -183,16 +183,33 @@ async def update_project(
     """Patch a project.
 
     Use a PATCH request to partially update a project.
-    For example change the name or a particular key in 'data'.
+    Scoped managers may edit label, attributes, and anatomy fields.
+    All other fields require global management rights.
     """
 
     project = await ProjectEntity.load(project_name)
     events = build_project_change_events(project, patch_data)
 
     if not user.is_manager:
-        raise ForbiddenException(
-            "You need to be a manager in order to update a project"
-        )
+        if not user.is_project_manager(project_name):
+            raise ForbiddenException(
+                "You need to be a manager in order to update a project"
+            )
+        allowed_fields = {
+            "label",
+            "attrib",
+            "folder_types",
+            "task_types",
+            "link_types",
+            "statuses",
+            "tags",
+        }
+        restricted_fields = patch_data.model_fields_set - allowed_fields
+        if restricted_fields:
+            raise ForbiddenException(
+                "Only global managers can update project fields: "
+                + ", ".join(sorted(restricted_fields))
+            )
 
     patch_data_dict = patch_data.model_dump(exclude_unset=True)
     patch_data_converted = ProjectEntity.model.patch_model(**patch_data_dict)

@@ -64,7 +64,7 @@ class RepresentationEntity(ProjectLevelEntity[RepresentationModel]):
         return record
 
     async def ensure_create_access(self, user, **kwargs) -> None:
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(self.project_name):
             return
 
         await ensure_entity_access(
@@ -76,7 +76,7 @@ class RepresentationEntity(ProjectLevelEntity[RepresentationModel]):
         )
 
     async def ensure_update_access(self, user, **kwargs) -> None:
-        if user.is_manager:
+        if user.is_manager or user.is_project_manager(self.project_name):
             return
 
         await ensure_entity_access(

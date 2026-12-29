@@ -6,7 +6,7 @@ from .common import ThumbnailInfo
 
 
 async def ensure_accessible(thumbnail_info: ThumbnailInfo, user: UserEntity) -> None:
-    if user.is_manager:
+    if user.is_manager or user.is_project_manager(thumbnail_info["project_name"]):
         return
 
     # we don't need to check access to the project, because it was already

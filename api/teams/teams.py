@@ -83,9 +83,9 @@ async def save_team(
     project_name: ProjectName,
     current_user: CurrentUser,
 ) -> EmptyResponse:
-    """Save a team."""
+    """Save a team as a global or scoped project manager."""
 
-    if not current_user.is_manager:
+    if not (current_user.is_manager or current_user.is_project_manager(project_name)):
         raise ForbiddenException("Only managers can update teams")
 
     project = await ProjectEntity.load(project_name)
@@ -122,7 +122,7 @@ async def save_team_member(
 ) -> EmptyResponse:
     """Save a team member."""
 
-    if not current_user.is_manager:
+    if not (current_user.is_manager or current_user.is_project_manager(project_name)):
         raise ForbiddenException("Only managers can update teams")
 
     project = await ProjectEntity.load(project_name)
@@ -165,7 +165,7 @@ async def delete_team(
 ) -> EmptyResponse:
     """Delete a team."""
 
-    if not current_user.is_manager:
+    if not (current_user.is_manager or current_user.is_project_manager(project_name)):
         raise ForbiddenException("Only managers can update teams")
 
     if current_user.is_guest:
@@ -199,7 +199,7 @@ async def delete_team_member(
 ) -> EmptyResponse:
     """Delete a team member."""
 
-    if not current_user.is_manager:
+    if not (current_user.is_manager or current_user.is_project_manager(project_name)):
         raise ForbiddenException("Only managers can update teams")
 
     if current_user.is_guest:
@@ -240,7 +240,7 @@ async def update_teams(
 ) -> EmptyResponse:
     """Update teams."""
 
-    if not current_user.is_manager:
+    if not (current_user.is_manager or current_user.is_project_manager(project_name)):
         raise ForbiddenException("Only managers can update teams")
 
     if current_user.is_guest:

@@ -20,7 +20,10 @@ def limited_user(attributes: list[str]) -> Any:
         attrib_read=SimpleNamespace(enabled=True, attributes=list(attributes))
     )
     return SimpleNamespace(
-        is_guest=False, is_manager=False, permissions=lambda _: perms
+        is_guest=False,
+        is_manager=False,
+        is_project_manager=lambda _: False,
+        permissions=lambda _: perms,
     )
 
 
@@ -137,6 +140,16 @@ def test_attribute_read_access():
     assert item.attrib()["fps"] == 30
     assert item.entity_attrib() == {"fps": 25}
     assert item.own_attrib() == ["fps"]
+
+
+def test_scoped_manager_reads_entity_and_list_attributes():
+    user = limited_user(["fps"])
+    user.is_project_manager = lambda project_name: project_name == "test"
+    item = make_item({"fps": 30, "note": "retake"}, user=user)
+
+    assert item.attrib()["note"] == "retake"
+    assert item.entity_attrib()["resolutionWidth"] == 1920
+    assert item.own_attrib() == ["fps", "note"]
 
 
 def test_from_record_uses_the_list_config():

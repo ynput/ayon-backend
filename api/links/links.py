@@ -270,7 +270,7 @@ def _validate_link(
     if link_type is None:
         raise BadRequestException("Link type is not specified")
 
-    if not user.is_manager:
+    if not (user.is_manager or user.is_project_manager(project_name)):
         perms = user.permissions(project_name)
         if perms.links.enabled and link_type not in perms.links.link_types:
             raise ForbiddenException(
@@ -509,8 +509,8 @@ async def _ensure_delete_access(
     input_id: str,
     output_id: str,
 ):
-    """Checks that user is manager or has access to both sides of link."""
-    if not user.is_manager:
+    """Allow project managers or users with update access to either linked entity."""
+    if not (user.is_manager or user.is_project_manager(project_name)):
         input_class = get_entity_class(input_type)
         input_entity = await input_class.load(project_name, input_id)
 
@@ -532,7 +532,8 @@ async def delete_entity_link(
     """Delete a link between two entities.
 
     Normal users can only delete links between entities, if they have update access
-    to at least one of the entities. Managers can delete any link.
+    to at least one of the entities. Global and scoped project managers can
+    delete any link within their scope.
     """
 
     async with Postgres.transaction():

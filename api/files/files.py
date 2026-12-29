@@ -61,6 +61,7 @@ async def upload_project_file(
     Used for comment attachments, etc.
     Files are stored in the `uploads` directory (defined in ayon config).
     Each file is associated with its author, project and optionally an activity.
+    Global and scoped project managers may overwrite other users' files.
 
     The request accepts additional headers for the file metadata:
     - `Content-Type`: The MIME type of the file (required)
@@ -80,7 +81,7 @@ async def upload_project_file(
         file_id = create_uuid()
 
     async with Postgres.transaction():
-        if x_file_id and not user.is_manager:
+        if x_file_id and not (user.is_manager or user.is_project_manager(project_name)):
             res = await Postgres.fetch(
                 f"""
                 SELECT author FROM project_{project_name}.files
@@ -146,6 +147,7 @@ async def delete_project_file(
     file_id: FileID,
     user: CurrentUser,
 ) -> EmptyResponse:
+    """Delete an owned file, or any file as a global/scoped project manager."""
     await user.ensure_project_access(project_name)
 
     res = await Postgres.fetch(
@@ -159,7 +161,9 @@ async def delete_project_file(
     if not res:
         raise NotFoundException("File not found")
 
-    if not user.is_manager and res[0]["author"] != user.name:
+    if res[0]["author"] != user.name and not (
+        user.is_manager or user.is_project_manager(project_name)
+    ):
         raise ForbiddenException("User does not have permission to delete the file")
 
     storage = await Storages.project(project_name)

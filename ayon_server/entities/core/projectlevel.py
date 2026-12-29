@@ -119,7 +119,7 @@ class ProjectLevelEntity(BaseEntity[ProjectLevelModelT]):
         are accessible to the given user.
         """
         result = self._payload.model_copy(deep=True)
-        if user.is_manager:  # managers have access to all attributes
+        if user.is_manager or user.is_project_manager(self.project_name):
             return result
 
         attr_perm = user.permissions(self.project_name).attrib_read

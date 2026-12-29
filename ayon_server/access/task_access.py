@@ -62,7 +62,7 @@ async def ensure_task_read_access(
     assignees: list[str],
 ) -> None:
     """Apply the "show sibling tasks" setting to reading a single task."""
-    if user.is_manager:
+    if user.is_manager or user.is_project_manager(project_name):
         return
     if user.permissions(project_name).advanced.show_sibling_tasks:
         return
