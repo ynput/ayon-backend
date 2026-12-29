@@ -180,6 +180,9 @@ def pages(
         (["-entityAttrib.fps"], ["h2", "o3", "h1", "o2", "o1"]),
         # NULL labels sort last
         (["entityLabel"], ["o2", "h1", "h2", "o1", "o3"]),
+        (["entityActive"], ["o1", "h1", "o2", "h2", "o3"]),
+        (["entityCreatedAt"], ["o1", "h1", "o2", "h2", "o3"]),
+        (["-entityUpdatedAt"], ["o3", "h2", "o2", "h1", "o1"]),
     ],
 )
 def test_masked_item_cursors(

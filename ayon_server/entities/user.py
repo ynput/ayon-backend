@@ -52,6 +52,9 @@ SECRET_USER_DATA_KEYS = (
     "inviteRequest",
 )
 
+# Seconds an invitation can be accepted for
+INVITE_TTL = 3600 * 24 * 7
+
 
 class SessionInfo:
     is_api_key: bool = False
