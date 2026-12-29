@@ -14,6 +14,8 @@ from ayon_server.entities.core.attrib import attribute_library
 from ayon_server.entity_search import indexed_attributes, mark_attributes_outdated
 from ayon_server.events import EventStream
 from ayon_server.exceptions import ForbiddenException, NotFoundException
+from ayon_server.helpers.hierarchy_cache import invalidate_hierarchy_cache
+from ayon_server.helpers.project_list import get_project_list
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_traceback
 from ayon_server.types import OPModel
@@ -91,6 +93,29 @@ async def apply_attribute_changes(
         description="Attribute configuration changed",
         user=user_name,
     )
+
+
+# empty if the library is not loaded yet: the first reload then invalidates once
+_folder_defaults = attribute_library.not_inherited_defaults("folder")
+
+
+async def _invalidate_folder_lists() -> None:
+    """Drop the cached folder lists when the folder defaults they include change.
+
+    Runs on every instance after its reload (`changed` does not include
+    default-only changes), so no instance rebuilds them with the old defaults
+    after the last invalidation. Errors are logged by the reload.
+    """
+    global _folder_defaults
+    defaults = attribute_library.not_inherited_defaults("folder")
+    if defaults == _folder_defaults:
+        return
+    _folder_defaults = defaults
+    for project in await get_project_list(with_skeleton=True):
+        await invalidate_hierarchy_cache(project.name)
+
+
+attribute_library.on_reload(_invalidate_folder_lists)
 
 
 def list_attributes() -> list[AttributeModel]:
