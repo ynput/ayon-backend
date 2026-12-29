@@ -25,7 +25,9 @@ async def set_entity_list_items_order(
 ) -> None:
     async with Postgres.transaction():
         await Postgres.set_project_schema(project_name)
-        entity_list = await EntityList.load(project_name, entity_list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, entity_list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_update()
 
         # ensure the list of item IDs is the same as the current items in the list

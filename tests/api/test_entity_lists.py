@@ -7,6 +7,7 @@ filtering in SQL and saving the items using the REST API.
 
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
@@ -395,6 +396,46 @@ def test_merge_adds_new_items_at_the_end(lists: ListFixture):
     assert response.status_code == 200, response.text
     entity_ids = [item["entityId"] for item in lists.get_items(list_id)]
     assert entity_ids == [lists.folders[name] for name in ("a", "b", "c")]
+
+
+def test_changes_at_the_same_time_are_all_kept(lists: ListFixture):
+    """Every write saves the whole list, it must not undo the others."""
+    ids = list(lists.folders.values())
+    item_ids = [new_id() for _ in ids]
+    list_id = lists.create_list(
+        "folder", [(i, e, {}) for i, e in zip(item_ids, ids, strict=True)]
+    )
+    url = lists.url(f"/{list_id}")
+    requests: list[tuple[str, str]] = [
+        ("PATCH", url),
+        ("PATCH", f"{url}/items"),
+        ("PATCH", f"{url}/items/{item_ids[0]}"),
+        ("POST", f"{url}/items"),
+    ]
+
+    for n in range(5):
+        order = item_ids[n % 3 :] + item_ids[: n % 3]
+        added = new_id()
+        positions = [{"id": i, "position": p} for p, i in enumerate(order)]
+        payloads: list[dict[str, Any]] = [
+            {"data": {"round": n}},
+            {"mode": "merge", "items": positions},
+            {"label": f"round {n}"},
+            {"id": added, "entityId": ids[0]},
+        ]
+        with ThreadPoolExecutor(len(requests)) as pool:
+            responses = pool.map(
+                lambda request, json: lists.api.request(*request, json=json),
+                requests,
+                payloads,
+            )
+        assert all(r.status_code < 300 for r in responses)
+
+        assert lists.api.get(url).json()["data"]["round"] == n
+        items = lists.get_items(list_id)
+        assert added in [item["id"] for item in items]
+        assert [i["id"] for i in items if i["id"] in item_ids] == order
+        assert {i["id"]: i["label"] for i in items}[item_ids[0]] == f"round {n}"
 
 
 def test_unchanged_items_are_not_updated(lists: ListFixture):
