@@ -266,7 +266,7 @@ class ActionContext(OPModel):
         hash_base = (
             self.project_name,
             self.entity_type,
-            self.entity_subtypes,
+            tuple(self.entity_subtypes or []),
             elength,
             self.client_type,
             self.platform,
