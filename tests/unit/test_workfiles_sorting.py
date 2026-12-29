@@ -52,7 +52,7 @@ def test_multiple_keys_and_directions():
 
 def test_unknown_attribute():
     assert order_by("attrib.someAttribute") == [
-        SortColumn("workfiles.attrib->>'someAttribute'"),
+        SortColumn("(workfiles.attrib->>'someAttribute')::text"),
         TIEBREAKER,
     ]
 

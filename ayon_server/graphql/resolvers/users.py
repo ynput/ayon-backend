@@ -46,6 +46,9 @@ from ayon_server.types import (
 )
 from ayon_server.utils import SQLTool
 
+# Everyone who can list users can see these (see UserNode)
+PUBLIC_SORT_KEYS = {"name", "fullName"}
+
 # Fields are put into the SQL as they are, so only these are accepted
 STATS_FIELDS = {"name", "attrib.fullName", "attrib.email"}
 MANAGER_ONLY_STATS_FIELDS = {"attrib.email"}
@@ -138,8 +141,13 @@ async def get_users(
 
     # Both could reveal what only managers can see of the other users
     # (the cursors contain the values the users are sorted by)
-    if (filter or sort_by) and not user.is_manager:
-        raise ForbiddenException("Only managers can filter and sort users")
+    sort_keys = get_sort_keys(sort_by)
+    if not user.is_manager:
+        if filter:
+            raise ForbiddenException("Only managers can filter users")
+        for key in sort_keys:
+            if key.name not in PUBLIC_SORT_KEYS:
+                raise ForbiddenException(f"Only managers can sort users by {key.name}")
 
     if projects:
         try:
@@ -238,7 +246,7 @@ async def get_users(
     #
 
     order_by: OrderBy = []
-    for sort_key, descending in get_sort_keys(sort_by):
+    for sort_key, descending in sort_keys:
         expression = await get_user_sort_expression(sort_key)
         order_by.extend(sort_columns([expression], descending))
 

@@ -487,12 +487,12 @@ async def get_entity_list_items(
         elif sort_key.startswith("attrib."):
             attr_name = sort_key[7:]
             attr_case = await get_attrib_sort_case(attr_name, "_all_attrib")
-            columns.append(f"({attr_case})")
+            columns.append(attr_case)
 
         elif sort_key.startswith("entityAttrib."):
             attr_name = sort_key.removeprefix("entityAttrib.")
             attr_case = await get_attrib_sort_case(attr_name, "_listed_entity_attrib")
-            columns.append(f"({attr_case})")
+            columns.append(attr_case)
 
         elif sort_key.startswith("folderAttrib."):
             if folder_attrib_column is None:
@@ -501,7 +501,7 @@ async def get_entity_list_items(
                 )
             attr_name = sort_key.removeprefix("folderAttrib.")
             attr_case = await get_attrib_sort_case(attr_name, folder_attrib_column)
-            columns.append(f"({attr_case})")
+            columns.append(attr_case)
 
         elif sort_key.startswith("entity"):
             s = camel_to_snake(sort_key)

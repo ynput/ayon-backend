@@ -77,7 +77,8 @@ ATTRIB_VALUES: dict[str, dict[str, Any]] = {
     "dan": {"floors": [2, 3]},
     "svc": {
         "site": "",
-        "start": "2026-03-01T00:00:00Z",
+        # before the start of ada, but not as text
+        "start": "2026-02-01T01:00:00.123456+02:00",
         "floors": [10],
     },
 }
@@ -261,7 +262,7 @@ def _filter(*conditions: tuple[Any, ...], operator: str = "and") -> str:
         (("attrib.site", "in", ["Oslo", "O'Hare"]), ["bob", "cyd"]),
         (("attrib.site", "contains", "o"), ["ada", "bob", "cyd"]),
         (("attrib.site", "notlike", "%o%"), ["dan", "eve", "svc"]),
-        (("attrib.start", "gte", "2026-02-01T00:00:00Z"), ["ada", "svc"]),
+        (("attrib.start", "gte", "2026-01-15T00:00:00Z"), ["ada", "svc"]),
         (("attrib.start", "notnull"), ["ada", "bob", "svc"]),
     ],
 )
@@ -310,16 +311,17 @@ SORTINGS = {
     "fullName": ["svc", "ada", "bob", "cyd", "dan", "eve"],
     "-fullName": ["dan", "eve", "cyd", "bob", "ada", "svc"],
     "email": ["ada", "bob", "dan", "cyd", "eve", "svc"],
+    "attrib.fullName": ["svc", "ada", "bob", "cyd", "dan", "eve"],
     "attrib.level": ["bob", "ada", "cyd", "dan", "eve", "svc"],
     "-attrib.level": ["dan", "eve", "svc", "cyd", "ada", "bob"],
     "attrib.rate": ["ada", "bob", "cyd", "dan", "eve", "svc"],
     "attrib.remote": ["bob", "ada", "cyd", "dan", "eve", "svc"],
-    "attrib.skills": ["bob", "ada", "cyd", "dan", "eve", "svc"],
     "attrib.floors": ["svc", "dan", "ada", "bob", "cyd", "eve"],
     # options in their order, then the other values and none
     "attrib.site": ["ada", "bob", "cyd", "dan", "eve", "svc"],
     "-attrib.site": ["cyd", "dan", "eve", "svc", "bob", "ada"],
-    "attrib.start": ["bob", "ada", "svc", "cyd", "dan", "eve"],
+    "attrib.start": ["bob", "svc", "ada", "cyd", "dan", "eve"],
+    "-attrib.start": ["cyd", "dan", "eve", "ada", "svc", "bob"],
 }
 
 
@@ -374,3 +376,9 @@ def test_visibility(run: Any) -> None:
     assert run(_names(filter=support)) == []
     viewer = {"isSupport": True, "isManager": True}
     assert run(_names(viewer, filter=support)) == ["sup"]
+
+
+@pytest.mark.parametrize("sort_by", ["name", "-name", "fullName", "-fullName"])
+def test_everyone_sorts_by_visible_names(run: Any, sort_by: str) -> None:
+    expected = list(reversed(ALL)) if sort_by == "-name" else SORTINGS[sort_by]
+    assert run(_names({}, sort_by=[sort_by])) == expected

@@ -1,4 +1,4 @@
-"""Fields the managers can sort and filter the users by.
+"""Fields to sort and filter the users by (mostly for managers, see get_users).
 
 Most of what the clients show about a user is derived from `users.data`
 (see UserNode). The column itself is not in the whitelist of the filter,

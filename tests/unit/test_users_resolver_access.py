@@ -82,7 +82,9 @@ def condition(key: str, operator: str, value: Any = None) -> str:
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"sort_by": ["name"]},
+        {"sort_by": ["email"]},
+        {"sort_by": ["name", "-email"]},
+        {"sort_by": ["attrib.fullName"]},
         {"sort_by": ["-userPool"]},
         {"sort_by": ["attrib.phone"]},
         {"filter": condition("name", "eq", "bob")},
