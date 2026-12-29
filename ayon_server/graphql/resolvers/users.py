@@ -32,6 +32,12 @@ from ayon_server.graphql.resolvers.pagination import (
     sort_columns,
     with_tiebreakers,
 )
+from ayon_server.graphql.resolvers.user_fields import (
+    FILTER_DESCRIPTION,
+    SORT_OPTIONS,
+    build_user_filter,
+    get_user_sort_expression,
+)
 from ayon_server.graphql.types import Info
 from ayon_server.types import (
     validate_email_list,
@@ -40,14 +46,8 @@ from ayon_server.types import (
 )
 from ayon_server.utils import SQLTool
 
-SORT_OPTIONS = {
-    "name": "users.name",
-    "fullName": "users.attrib->>'fullName'",
-    "email": "users.attrib->>'email'",
-}
-
-# Only managers can see emails of other users (see UserNode)
-MANAGER_ONLY_SORT_OPTIONS = {"email"}
+# Everyone who can list users can see these (see UserNode)
+PUBLIC_SORT_KEYS = {"name", "fullName"}
 
 # Fields are put into the SQL as they are, so only these are accepted
 STATS_FIELDS = {"name", "attrib.fullName", "attrib.email"}
@@ -104,7 +104,10 @@ async def get_users(
         str | None,
         argdesc("Fuzzy text search filter (name, full name and email)"),
     ] = None,
-    sort_by: Annotated[list[str] | None, sortdesc(SORT_OPTIONS)] = None,
+    filter: Annotated[str | None, argdesc(FILTER_DESCRIPTION)] = None,
+    sort_by: Annotated[
+        list[str] | None, sortdesc([*SORT_OPTIONS, "attrib.<name>"])
+    ] = None,
     calculate_specific_statistics: Annotated[
         list[MetricTargetInput] | None,
         argdesc(
@@ -135,6 +138,16 @@ async def get_users(
     if user.is_guest:
         # TODO: allow listing users assigned to the same project?
         return UsersConnection(edges=[])
+
+    # Both could reveal what only managers can see of the other users
+    # (the cursors contain the values the users are sorted by)
+    sort_keys = get_sort_keys(sort_by)
+    if not user.is_manager:
+        if filter:
+            raise ForbiddenException("Only managers can filter users")
+        for key in sort_keys:
+            if key.name not in PUBLIC_SORT_KEYS:
+                raise ForbiddenException(f"Only managers can sort users by {key.name}")
 
     if projects:
         try:
@@ -204,6 +217,10 @@ async def get_users(
         cnd = f"({cnd1} OR {cnd2} OR ({cnd3}))"
         sql_conditions.append(cnd)
 
+    if filter:
+        if cond := build_user_filter(filter):
+            sql_conditions.append(cond)
+
     #
     # Statistics
     #
@@ -229,12 +246,9 @@ async def get_users(
     #
 
     order_by: OrderBy = []
-    for sort_key, descending in get_sort_keys(sort_by):
-        if sort_key not in SORT_OPTIONS:
-            raise BadRequestException(f"Invalid sort_by value: {sort_key}")
-        if sort_key in MANAGER_ONLY_SORT_OPTIONS and not user.is_manager:
-            raise ForbiddenException(f"Only managers can sort users by {sort_key}")
-        order_by.extend(sort_columns([SORT_OPTIONS[sort_key]], descending))
+    for sort_key, descending in sort_keys:
+        expression = await get_user_sort_expression(sort_key)
+        order_by.extend(sort_columns([expression], descending))
 
     # User names are unique, so sorting by name last
     # gives a stable order for the cursors

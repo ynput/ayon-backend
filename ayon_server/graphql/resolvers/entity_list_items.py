@@ -105,6 +105,14 @@ ENTITY_SORT_OPTIONS: dict[str, dict[str, str]] = {
 }
 
 
+# Types create_pagination can't tell from the column (or compare: booleans)
+ENTITY_SORT_CASTS = {
+    "active": "::integer",
+    "created_at": "::timestamptz",
+    "updated_at": "::timestamptz",
+}
+
+
 # Stored columns of the entities (besides COLS_COMMON)
 ENTITY_COLS: dict[str, list[str]] = {
     "folder": ["name", "label", "folder_type", "parent_id", "thumbnail_id"],
@@ -487,12 +495,12 @@ async def get_entity_list_items(
         elif sort_key.startswith("attrib."):
             attr_name = sort_key[7:]
             attr_case = await get_attrib_sort_case(attr_name, "_all_attrib")
-            columns.append(f"({attr_case})")
+            columns.append(attr_case)
 
         elif sort_key.startswith("entityAttrib."):
             attr_name = sort_key.removeprefix("entityAttrib.")
             attr_case = await get_attrib_sort_case(attr_name, "_listed_entity_attrib")
-            columns.append(f"({attr_case})")
+            columns.append(attr_case)
 
         elif sort_key.startswith("folderAttrib."):
             if folder_attrib_column is None:
@@ -501,7 +509,7 @@ async def get_entity_list_items(
                 )
             attr_name = sort_key.removeprefix("folderAttrib.")
             attr_case = await get_attrib_sort_case(attr_name, folder_attrib_column)
-            columns.append(f"({attr_case})")
+            columns.append(attr_case)
 
         elif sort_key.startswith("entity"):
             s = camel_to_snake(sort_key)
@@ -511,7 +519,7 @@ async def get_entity_list_items(
                     f"Invalid entity sort key {sort_key}. "
                     f"Available are: {', '.join(cols)}"
                 )
-            columns.append(f"_entity_{s}")
+            columns.append(f"_entity_{s}{ENTITY_SORT_CASTS.get(s, '')}")
 
         elif sort_key.startswith("parent"):
             s = camel_to_snake(sort_key)

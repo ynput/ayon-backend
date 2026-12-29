@@ -36,6 +36,7 @@ async def create_reviewable(
     sender: str | None = None,
     sender_type: str | None = None,
     create_events: bool = True,
+    duration_split: float | None = None,
 ) -> ReviewableModel:
     """Creates a reviewable for a given version.
 
@@ -43,6 +44,9 @@ async def create_reviewable(
     but its record was not yet created in the database!
 
     This is very very important!
+
+    `duration_split` selects the video frame used for the thumbnail
+    (see `get_thumbnail_timestamp`), the first frame by default.
     """
 
     project_name = version.project_name
@@ -119,6 +123,7 @@ async def create_reviewable(
             thumbnail_id=file_thumbnail_id,
             user=user_name,
             for_entity=version if version.thumbnail_id is None else None,
+            duration_split=duration_split,
         )
     except Exception:
         log_traceback(

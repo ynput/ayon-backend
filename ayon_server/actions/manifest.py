@@ -10,7 +10,7 @@ from pydantic import field_validator
 
 from ayon_server.forms.simple_form import SimpleFormField
 from ayon_server.models import IconModel
-from ayon_server.types import ClientType, Field, OPModel
+from ayon_server.types import ClientType, Field, OPModel, Platform
 
 
 class BaseActionManifest(OPModel):
@@ -192,6 +192,20 @@ class SimpleActionManifest(BaseActionManifest):
                 "does not send its type."
             ),
             example=["desktop"],
+        ),
+    ] = None
+
+    platforms: Annotated[
+        list[Platform] | None,
+        Field(
+            title="Platforms",
+            description=(
+                "Client platforms the action is available on. "
+                "None or an empty list means all platforms. "
+                "The action is also shown when the client "
+                "does not send its platform."
+            ),
+            example=["windows", "linux"],
         ),
     ] = None
 

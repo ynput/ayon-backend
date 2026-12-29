@@ -128,6 +128,15 @@ def with_tiebreakers(order_by: OrderBySequence, *columns: str) -> OrderBy:
     return [*order_by, *(c for c in columns if c not in sorted_by)]
 
 
+def _timestamp_literal(value: Any) -> str:
+    # Cursors come from the client: only let a timestamp into the SQL
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T[0-9:\.\+\-Z]+", value
+    ):
+        raise BadRequestException(f"Invalid value for timestamptz field: {value}")
+    return f"'{value}'::timestamptz"
+
+
 def create_pagination(
     order_by: OrderBySequence,
     first: int | None = None,
@@ -144,6 +153,8 @@ def create_pagination(
     parameters (`after`, `before`, `first`, `last`).
     Columns are plain SQL expressions sorted in ascending order,
     or `SortColumn` items with their own direction.
+    Timestamps not listed in COLUMN_TYPES must end with `::timestamptz`,
+    otherwise they are compared as text.
     `last` reverses the whole ordering.
 
     Set `skippable` when the resolver may drop rows after the query
@@ -186,13 +197,7 @@ def create_pagination(
                 val_str = str(val).replace("'", "''") if val is not None else ""
                 sql_val = f"'{val_str}'::text"
             elif ctype == "timestamptz":
-                sql_val = f"'{val}'::timestamptz"
-                if not isinstance(val, str) or not re.match(
-                    r"^\d{4}-\d{2}-\d{2}T[0-9:\.\+\-Z]+$", val
-                ):
-                    raise BadRequestException(
-                        f"Invalid value for timestamptz field: {val}"
-                    )
+                sql_val = _timestamp_literal(val)
             else:  # numeric
                 if not isinstance(val, (int, float)):
                     raise BadRequestException(f"Invalid value for numeric field: {val}")
@@ -206,18 +211,14 @@ def create_pagination(
             cursor_keys.append(CursorKey(f"({ob})", None, True, col_operator))
             continue
 
-        if isinstance(val, (int, float)):
-            cast = "numeric"
-            sql_val = f"{val}::numeric"
-        elif (
-            isinstance(val, str)
-            and re.match(r"^\d{4}-\d{2}-\d{2}T[0-9:\.\+\-Z]+$", val)
-            # Expression explicitly cast to text: never guess
-            # its type from the cursor value
-            and not ob.endswith("::text")
-        ):
+        if ob.endswith("::timestamptz"):
             cast = "timestamptz"
-            sql_val = f"'{val}'::timestamptz"
+            sql_val = _timestamp_literal(val)
+        elif isinstance(val, (int, float)):
+            # numeric has fewer digits of a double precision value than its cursor
+            is_double = ob.endswith("::double precision")
+            cast = "double precision" if is_double else "numeric"
+            sql_val = f"{val}::{cast}"
         else:
             cast = "text"
             v_str = str(val).replace("'", "''")
