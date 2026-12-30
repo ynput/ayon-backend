@@ -10,7 +10,8 @@ from ayon_server.entities.core.attrib import resolve_attrib
 from ayon_server.entities.project import ProjectEntity
 from ayon_server.entities.user import UserEntity
 from ayon_server.exceptions import AyonException, ForbiddenException
-from ayon_server.graphql.nodes.common import BaseNode
+from ayon_server.graphql.nodes.common import AttribNamesArgument, BaseNode
+from ayon_server.graphql.plain_resolvers import register_plain_resolver
 from ayon_server.graphql.resolvers.common import argdesc
 from ayon_server.graphql.resolvers.field_stats import MetricTargetInput
 from ayon_server.graphql.resolvers.pagination import encode_row_cursor
@@ -87,10 +88,30 @@ class EntityListItemEdge(BaseEdge):
             self._processed_attrib = self._entity_values(with_item_values=True)
         return self._processed_attrib
 
+    def own_attrib_names(self) -> list[str]:
+        values = self.processed_attrib()
+        return [
+            key
+            for key, value in (self._attrib or {}).items()
+            if value is not None and key in values
+        ]
+
+    # attrib, itemAttrib and entityAttrib are resolved by the plain resolvers
+    # below (see plain_resolvers), these methods keep them declared in the schema.
+
     @strawberry.field()
-    def attrib(self) -> JSON:
+    def attrib(self, names: AttribNamesArgument = None) -> JSON:
         """Attributes of the entity with the list item's values over them."""
-        return JSON(attrib_to_json(self.entity_type, self.processed_attrib()))
+        return JSON(_resolve_item_attrib(self, None, names))
+
+    @strawberry.field()
+    def item_attrib(self, names: AttribNamesArgument = None) -> JSON:
+        """Values set on the list item itself (the ones named in `ownAttrib`).
+
+        The list's own attributes and the entity's attributes the list
+        overrides, without the entity's other values.
+        """
+        return JSON(_resolve_item_own_attrib(self, None, names))
 
     @strawberry.field()
     def all_attrib(self) -> str:
@@ -105,18 +126,12 @@ class EntityListItemEdge(BaseEdge):
         Only the ones returned in `attrib`: not the empty values, attributes
         no longer configured or defined, or ones the user can't read.
         """
-        values = self.processed_attrib()
-        return [
-            key
-            for key, value in (self._attrib or {}).items()
-            if value is not None and key in values
-        ]
+        return self.own_attrib_names()
 
     @strawberry.field()
-    def entity_attrib(self) -> JSON:
+    def entity_attrib(self, names: AttribNamesArgument = None) -> JSON:
         """Attributes of the entity, without the list item's values."""
-        values = self._entity_values(with_item_values=False)
-        return JSON(attrib_to_json(self.entity_type, values))
+        return JSON(_resolve_item_entity_attrib(self, None, names))
 
     @strawberry.field()
     def data(self) -> str:
@@ -202,6 +217,37 @@ class EntityListItemEdge(BaseEdge):
             _forbidden=node_access_forbidden,
             _user=context["user"],
         )
+
+
+def _resolve_item_attrib(
+    source: EntityListItemEdge, info: Any, names: list[str] | None = None
+) -> dict[str, Any]:
+    return attrib_to_json(source.entity_type, source.processed_attrib(), names=names)
+
+
+def _resolve_item_own_attrib(
+    source: EntityListItemEdge, info: Any, names: list[str] | None = None
+) -> dict[str, Any]:
+    values = source.processed_attrib()
+    own = source.own_attrib_names()
+    if names is not None:
+        requested = set(names)
+        own = [key for key in own if key in requested]
+    # only the values set on the item: unlike `names` elsewhere,
+    # the requested names the item doesn't set are left out
+    return attrib_to_json(source.entity_type, {key: values[key] for key in own})
+
+
+def _resolve_item_entity_attrib(
+    source: EntityListItemEdge, info: Any, names: list[str] | None = None
+) -> dict[str, Any]:
+    values = source._entity_values(with_item_values=False)
+    return attrib_to_json(source.entity_type, values, names=names)
+
+
+register_plain_resolver(EntityListItemEdge, "attrib", _resolve_item_attrib)
+register_plain_resolver(EntityListItemEdge, "itemAttrib", _resolve_item_own_attrib)
+register_plain_resolver(EntityListItemEdge, "entityAttrib", _resolve_item_entity_attrib)
 
 
 @strawberry.type

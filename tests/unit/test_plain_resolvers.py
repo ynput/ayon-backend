@@ -1,6 +1,7 @@
 """Plain graphql-core resolvers of the attribute fields (see plain_resolvers)."""
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import strawberry
@@ -12,6 +13,12 @@ from ayon_server.graphql.nodes.common import (
     AttribFields,
     _resolve_all_attrib,
     _resolve_attrib,
+)
+from ayon_server.graphql.nodes.entity_list import (
+    EntityListItemEdge,
+    _resolve_item_attrib,
+    _resolve_item_entity_attrib,
+    _resolve_item_own_attrib,
 )
 from ayon_server.graphql.plain_resolvers import install_plain_resolvers
 
@@ -67,6 +74,9 @@ def test_attribute_fields_of_the_schema_use_plain_resolvers():
     ):
         assert resolver(type_name, "attrib") is _resolve_attrib
         assert resolver(type_name, "allAttrib") is _resolve_all_attrib
+    assert resolver("EntityListItemEdge", "attrib") is _resolve_item_attrib
+    assert resolver("EntityListItemEdge", "itemAttrib") is _resolve_item_own_attrib
+    assert resolver("EntityListItemEdge", "entityAttrib") is _resolve_item_entity_attrib
 
 
 def test_attrib_returns_all_values():
@@ -94,3 +104,34 @@ def test_attrib_keeps_the_legacy_selection():
 
 def test_all_attrib_is_a_json_string():
     assert json.loads(query_node("{ nodes { allAttrib } }")["allAttrib"]) == DATA
+
+
+def list_item(attrib: dict[str, Any], own: list[str], entity: dict[str, Any]):
+    return SimpleNamespace(
+        entity_type="version",
+        processed_attrib=lambda: attrib,
+        own_attrib_names=lambda: own,
+        _entity_values=lambda with_item_values: entity,
+    )
+
+
+def test_list_item_attrib_returns_only_the_item_values():
+    item = list_item(
+        attrib={"fps": 24.0, "comment": "x", "priority": "high"},
+        own=["fps", "comment"],
+        entity={"fps": 25.0, "priority": "high"},
+    )
+    assert _resolve_item_own_attrib(item, None) == {"fps": 24.0, "comment": "x"}
+    # names the item doesn't set are left out
+    assert _resolve_item_own_attrib(item, None, ["fps", "priority"]) == {"fps": 24.0}
+    assert _resolve_item_entity_attrib(item, None, ["fps", "unknown"]) == {
+        "fps": 25.0,
+        "unknown": None,
+    }
+
+
+def test_list_item_edge_keeps_the_strawberry_methods():
+    # the declared methods give the same values as the plain resolvers
+    item = list_item({"fps": 24.0}, ["fps"], {"fps": 25.0})
+    assert EntityListItemEdge.item_attrib(item, names=None) == {"fps": 24.0}  # type: ignore[arg-type]
+    assert EntityListItemEdge.entity_attrib(item, names=["fps"]) == {"fps": 25.0}  # type: ignore[arg-type]
