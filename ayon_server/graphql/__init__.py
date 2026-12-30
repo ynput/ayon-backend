@@ -45,6 +45,7 @@ from ayon_server.graphql.nodes.task import task_from_record
 from ayon_server.graphql.nodes.user import UserNode, user_from_record
 from ayon_server.graphql.nodes.version import version_from_record
 from ayon_server.graphql.nodes.workfile import workfile_from_record
+from ayon_server.graphql.plain_resolvers import install_plain_resolvers
 from ayon_server.graphql.resolvers.activities import get_activities
 from ayon_server.graphql.resolvers.entity_list_items import get_entity_list_items
 from ayon_server.graphql.resolvers.events import get_events
@@ -180,6 +181,7 @@ class Query:
 class AyonSchema(strawberry.Schema):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        install_plain_resolvers(self._schema)
 
     def process_errors(
         self,
