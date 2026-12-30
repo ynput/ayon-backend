@@ -48,6 +48,8 @@ SUFFIX_MAP = {
     "_not_filled": "not_filled",
     "_percentage_filled": "percentage_filled",
     "_filled": "filled",
+    "_percentage_not_checked": "percentage_not_checked",
+    "_percentage_checked": "percentage_checked",
     "_true": "checked",
     "_false": "not_checked",
     "_min": "min",
@@ -167,6 +169,9 @@ def generate_specific_stats_columns(
                 f" {pr_attr})"
             )
 
+        # Attributes are extracted from JSON as text
+        is_checked = f"({column_expr})::boolean"
+
         AGGR_TEMPLATES = {
             "min": f'MIN({column_expr}::numeric) AS "{column_name}_min"',
             "max": f'MAX({column_expr}::numeric) AS "{column_name}_max"',
@@ -192,18 +197,17 @@ def generate_specific_stats_columns(
                 f'AS "{column_name}_percentage_filled"'
             ),
             "not_checked": (
-                f"COUNT({column_expr}) FILTER (WHERE {column_expr} = FALSE "
-                f'OR {column_expr} IS NULL) AS "{column_name}_false",\n    '
-                f"ROUND((COUNT({column_expr}) FILTER (WHERE {column_expr} "
-                f"= FALSE OR {column_expr} IS NULL) * 100.0) / "
-                f"NULLIF(COUNT(*), 0), 2) "
+                f"COUNT(*) FILTER (WHERE {is_checked} IS NOT TRUE) "
+                f'AS "{column_name}_false",\n    '
+                f"ROUND((COUNT(*) FILTER (WHERE {is_checked} IS NOT TRUE) * 100.0) "
+                f"/ NULLIF(COUNT(*), 0), 2) "
                 f'AS "{column_name}_percentage_not_checked"'
             ),
             "checked": (
-                f"COUNT({column_expr}) FILTER (WHERE {column_expr} = TRUE) "
+                f"COUNT(*) FILTER (WHERE {is_checked}) "
                 f'AS "{column_name}_true",\n    '
-                f"ROUND((COUNT({column_expr}) FILTER (WHERE {column_expr} "
-                f"= TRUE) * 100.0) / NULLIF(COUNT(*), 0), 2) "
+                f"ROUND((COUNT(*) FILTER (WHERE {is_checked}) * 100.0) "
+                f"/ NULLIF(COUNT(*), 0), 2) "
                 f'AS "{column_name}_percentage_checked"'
             ),
             "distribution": (

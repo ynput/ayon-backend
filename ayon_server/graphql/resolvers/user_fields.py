@@ -63,17 +63,14 @@ SORT_OPTIONS: dict[str, str] = {
     ),
 }
 
-FILTER_COLUMNS = [
-    "name",
-    "active",
-    "attrib",
-    "user_pool",
-    "access_level",
-    "access_groups",
-    "default_access_groups",
-    "has_password",
-    "invitation",
-]
+# Columns the filter and the statistics have besides the ones of the table
+DERIVED_COLUMNS = {
+    "user_pool": USER_POOL,
+    "access_level": ACCESS_LEVEL,
+    "default_access_groups": DEFAULT_ACCESS_GROUPS,
+    "has_password": HAS_PASSWORD,
+    "invitation": INVITATION,
+}
 
 FILTER_DESCRIPTION = """
 Filter users using QueryFilter (managers only). Keys: name, active,
@@ -101,16 +98,10 @@ async def get_user_sort_expression(sort_key: str) -> str:
 
 def build_user_filter(filter: str) -> str | None:
     """Return the SQL condition of a QueryFilter (as JSON) on users"""
+    column_map = {**DERIVED_COLUMNS, "access_groups": ACCESS_GROUPS}
     return build_filter(
         QueryFilter(**json_loads(filter)),
         table_prefix="users",
-        column_whitelist=FILTER_COLUMNS,
-        column_map={
-            "user_pool": USER_POOL,
-            "access_level": ACCESS_LEVEL,
-            "access_groups": ACCESS_GROUPS,
-            "default_access_groups": DEFAULT_ACCESS_GROUPS,
-            "has_password": HAS_PASSWORD,
-            "invitation": INVITATION,
-        },
+        column_whitelist=["name", "active", "attrib", *column_map],
+        column_map=column_map,
     )
