@@ -181,6 +181,36 @@ def test_item_values(graphql: GraphQL, lists: ListFixture):
     assert items["c"]["entityAttrib"]["fps"] == 50
 
 
+@pytest.mark.parametrize("sort_by", ["active", "-active"])
+def test_page_lists_by_active(
+    graphql: GraphQL, temp_project: TempProject, sort_by: str
+):
+    for active in (True, False, True):
+        payload = {"label": new_id(), "entityType": "folder", "active": active}
+        url = f"/api/projects/{temp_project.name}/lists"
+        response = temp_project.api.post(url, json=payload)
+        assert response.status_code == 201, response.text
+
+    def page(**args: Any) -> dict[str, Any]:
+        args_str = ", ".join(f"{k}: {json.dumps(v)}" for k, v in args.items())
+        data = graphql(
+            f'{{ project(name: "{temp_project.name}") {{ '
+            f"entityLists(sortBy: {json.dumps([sort_by])}, {args_str}) {{ "
+            "pageInfo { hasNextPage endCursor } edges { node { id active } } } } }"
+        )
+        return data["project"]["entityLists"]
+
+    expected = [edge["node"] for edge in page(first=100)["edges"]]
+    assert {node["active"] for node in expected} == {True, False}
+
+    result = page(first=1)
+    nodes = [edge["node"] for edge in result["edges"]]
+    while result["pageInfo"]["hasNextPage"]:
+        result = page(first=1, after=result["pageInfo"]["endCursor"])
+        nodes.extend(edge["node"] for edge in result["edges"])
+    assert nodes == expected
+
+
 def test_list_attributes_of_several_lists(graphql: GraphQL, lists: ListFixture):
     """Each list's items use the attribute config of their own list."""
     entity_id = lists.folders["a"]

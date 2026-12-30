@@ -377,6 +377,12 @@ def build_condition(c: QueryCondition, **kwargs) -> str:
                 arr_value = "array[" + ", ".join([f"'{v}'" for v in escaped_list]) + "]"
             cast_type = "text"
 
+        elif column_is_jsonb and operator in ("in", "notin"):
+            # numbers compared as JSON: 1.5 is not rounded and 2 equals 2.0
+            numbers = ", ".join(f"'{json.dumps(v)}'" for v in value)
+            arr_value = f"array[{numbers}]::jsonb[]"
+            cast_type = "jsonb"
+
         elif all(isinstance(v, (int)) for v in value):
             arr_value = "array[" + ", ".join([str(v) for v in value]) + "]"
             cast_type = "integer"

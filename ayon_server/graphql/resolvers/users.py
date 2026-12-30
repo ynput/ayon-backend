@@ -32,6 +32,13 @@ from ayon_server.graphql.resolvers.pagination import (
     sort_columns,
     with_tiebreakers,
 )
+from ayon_server.graphql.resolvers.user_fields import (
+    DERIVED_COLUMNS,
+    FILTER_DESCRIPTION,
+    SORT_OPTIONS,
+    build_user_filter,
+    get_user_sort_expression,
+)
 from ayon_server.graphql.types import Info
 from ayon_server.types import (
     validate_email_list,
@@ -40,20 +47,24 @@ from ayon_server.types import (
 )
 from ayon_server.utils import SQLTool
 
-SORT_OPTIONS = {
-    "name": "users.name",
-    "fullName": "users.attrib->>'fullName'",
-    "email": "users.attrib->>'email'",
+# Everyone who can list users can see these (see UserNode)
+PUBLIC_SORT_KEYS = {"name", "fullName"}
+
+# Besides these, managers can use all attributes. Not the other columns:
+# `users.data` stores secrets
+STATS_FIELDS = {"name", "active", *DERIVED_COLUMNS}
+PUBLIC_STATS_FIELDS = {"name", "attrib.fullName"}
+
+# Numeric and boolean aggregations would fail on these
+TEXT_STATS_FIELDS = {
+    "name",
+    "attrib.fullName",
+    "attrib.email",
+    "user_pool",
+    "access_level",
+    "default_access_groups",
+    "invitation",
 }
-
-# Only managers can see emails of other users (see UserNode)
-MANAGER_ONLY_SORT_OPTIONS = {"email"}
-
-# Fields are put into the SQL as they are, so only these are accepted
-STATS_FIELDS = {"name", "attrib.fullName", "attrib.email"}
-MANAGER_ONLY_STATS_FIELDS = {"attrib.email"}
-
-# The fields are text, numeric and boolean aggregations would fail on them
 STATS_AGGREGATIONS = {
     StatsAggregation.COUNT,
     StatsAggregation.FILLED,
@@ -104,14 +115,19 @@ async def get_users(
         str | None,
         argdesc("Fuzzy text search filter (name, full name and email)"),
     ] = None,
-    sort_by: Annotated[list[str] | None, sortdesc(SORT_OPTIONS)] = None,
+    filter: Annotated[str | None, argdesc(FILTER_DESCRIPTION)] = None,
+    sort_by: Annotated[
+        list[str] | None, sortdesc([*SORT_OPTIONS, "attrib.<name>"])
+    ] = None,
     calculate_specific_statistics: Annotated[
         list[MetricTargetInput] | None,
         argdesc(
             """
             Statistics of the filtered users (e.g. COUNT of name) returned
             in fieldStats instead of the edges. Pagination is ignored.
-            Fields: name, attrib.fullName, attrib.email (managers only).
+            Fields: name, attrib.fullName and for managers also active,
+            user_pool, access_level, default_access_groups, has_password,
+            invitation and the other attributes (attrib.<name>).
             """
         ),
     ] = None,
@@ -135,6 +151,16 @@ async def get_users(
     if user.is_guest:
         # TODO: allow listing users assigned to the same project?
         return UsersConnection(edges=[])
+
+    # Both could reveal what only managers can see of the other users
+    # (the cursors contain the values the users are sorted by)
+    sort_keys = get_sort_keys(sort_by)
+    if not user.is_manager:
+        if filter:
+            raise ForbiddenException("Only managers can filter users")
+        for key in sort_keys:
+            if key.name not in PUBLIC_SORT_KEYS:
+                raise ForbiddenException(f"Only managers can sort users by {key.name}")
 
     if projects:
         try:
@@ -204,6 +230,10 @@ async def get_users(
         cnd = f"({cnd1} OR {cnd2} OR ({cnd3}))"
         sql_conditions.append(cnd)
 
+    if filter:
+        if cond := build_user_filter(filter):
+            sql_conditions.append(cond)
+
     #
     # Statistics
     #
@@ -213,9 +243,14 @@ async def get_users(
         if stats_select_clause := generate_specific_stats_columns(
             calculate_specific_statistics
         ):
+            columns = ["*"] + [
+                f"{DERIVED_COLUMNS[field]} AS {field}"
+                for field in {t.field for t in calculate_specific_statistics}
+                if field in DERIVED_COLUMNS
+            ]
             query = f"""
                 WITH raw_data AS (
-                    SELECT * FROM public.users
+                    SELECT {", ".join(columns)} FROM public.users
                     {SQLTool.conditions(sql_conditions)}
                 )
                 SELECT {stats_select_clause}
@@ -229,12 +264,9 @@ async def get_users(
     #
 
     order_by: OrderBy = []
-    for sort_key, descending in get_sort_keys(sort_by):
-        if sort_key not in SORT_OPTIONS:
-            raise BadRequestException(f"Invalid sort_by value: {sort_key}")
-        if sort_key in MANAGER_ONLY_SORT_OPTIONS and not user.is_manager:
-            raise ForbiddenException(f"Only managers can sort users by {sort_key}")
-        order_by.extend(sort_columns([SORT_OPTIONS[sort_key]], descending))
+    for sort_key, descending in sort_keys:
+        expression = await get_user_sort_expression(sort_key)
+        order_by.extend(sort_columns([expression], descending))
 
     # User names are unique, so sorting by name last
     # gives a stable order for the cursors
@@ -279,12 +311,14 @@ async def get_user(root, info: Info, name: str) -> UserNode:
 
 def _validate_stats_targets(targets: list[MetricTargetInput], is_manager: bool) -> None:
     for target in targets:
-        if target.field not in STATS_FIELDS:
+        if target.field not in STATS_FIELDS and not target.field.startswith("attrib."):
             raise BadRequestException(f"Invalid statistics field: {target.field}")
-        if target.field in MANAGER_ONLY_STATS_FIELDS and not is_manager:
+        if target.field not in PUBLIC_STATS_FIELDS and not is_manager:
             raise ForbiddenException(
                 f"Only managers can calculate statistics of {target.field}"
             )
+        if target.field not in TEXT_STATS_FIELDS:
+            continue
         for aggregation in target.aggregations:
             if aggregation not in STATS_AGGREGATIONS:
                 raise BadRequestException(

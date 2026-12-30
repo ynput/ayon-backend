@@ -60,6 +60,21 @@ def test_enum_values_are_escaped(monkeypatch: pytest.MonkeyPatch):
     )
 
 
+@pytest.mark.parametrize(
+    "attr_type, expected",
+    [
+        ("string", "tasks.attrib->>'custom'"),
+        ("list_of_strings", "tasks.attrib->>'custom'"),
+        ("datetime", "(tasks.attrib->>'custom')::timestamptz"),
+        ("float", "(tasks.attrib->>'custom')::double precision"),
+    ],
+)
+def test_attribute_type(monkeypatch: pytest.MonkeyPatch, attr_type: str, expected: str):
+    attr_data = {"type": attr_type}
+    monkeypatch.setattr(sorting.attribute_library, "by_name", lambda name: attr_data)
+    assert attrib_sort_case("custom") == expected
+
+
 def test_invalid_attribute_name():
     with pytest.raises(BadRequestException):
         attrib_sort_case("foo'")

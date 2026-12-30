@@ -76,6 +76,8 @@ async def get_attrib_sort_case(attr: str, exp: str | Callable[[str], str]) -> st
         return f"({value})::bigint"
     if attr_type == "float":
         return f"({value})::double precision"
+    if attr_type == "datetime":
+        return f"({value})::timestamptz"
 
     enum = attr_data.get("enum", [])
     if not enum:

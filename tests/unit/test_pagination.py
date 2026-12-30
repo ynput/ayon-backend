@@ -131,6 +131,19 @@ def test_invalid_timestamp():
     after = encode_cursor(["yesterday"])
     with pytest.raises(BadRequestException):
         create_pagination(["events.created_at"], first=10, after=after)
+    with pytest.raises(BadRequestException):
+        create_pagination(["due::timestamptz"], first=10, after=after)
+
+
+def test_type_is_not_guessed_from_the_cursor():
+    """Only the expression tells whether the column is a timestamp"""
+    value = "2024-01-01T00:00:00Z"
+    before = encode_cursor([value])
+    _, conditions, _ = create_pagination(["label"], last=10, before=before)
+    assert conditions == f"((label)::text < '{value}'::text)"
+
+    _, conditions, _ = create_pagination(["due::timestamptz"], last=10, before=before)
+    assert conditions == (f"((due::timestamptz)::timestamptz < '{value}'::timestamptz)")
 
 
 #

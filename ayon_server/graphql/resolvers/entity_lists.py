@@ -35,7 +35,7 @@ SORT_OPTIONS = {
     "createdAt": "created_at",
     "updatedAt": "updated_at",
     "count": "(data->'count')::integer",
-    "active": "active",
+    "active": "active::integer",
 }
 
 FILTER_OPTIONS = [
