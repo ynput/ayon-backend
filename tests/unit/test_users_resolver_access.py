@@ -130,8 +130,10 @@ async def test_refused_sort_key(sort_key: str) -> None:
         await get_users(None, make_directory_info(isAdmin=True), sort_by=[sort_key])
 
 
-def stats_of(field: str) -> dict[str, Any]:
-    target = MetricTargetInput(field=field, aggregations=[StatsAggregation.FILLED])
+def stats_of(field: str, aggregation: str = "filled") -> dict[str, Any]:
+    target = MetricTargetInput(
+        field=field, aggregations=[StatsAggregation(aggregation)]
+    )
     return {"calculate_specific_statistics": [target]}
 
 
@@ -149,3 +151,11 @@ async def test_only_managers_get_statistics(field: str) -> None:
 async def test_refused_statistics_field(field: str) -> None:
     with pytest.raises(BadRequestException):
         await get_users(None, make_directory_info(isAdmin=True), **stats_of(field))
+
+
+@pytest.mark.parametrize("field", ["name", "attrib.fullName", "attrib.email"])
+@pytest.mark.parametrize("aggregation", ["sum", "checked"])
+async def test_refused_aggregation(field: str, aggregation: str) -> None:
+    kwargs = stats_of(field, aggregation)
+    with pytest.raises(BadRequestException):
+        await get_users(None, make_directory_info(isAdmin=True), **kwargs)
