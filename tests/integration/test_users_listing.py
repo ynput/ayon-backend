@@ -297,6 +297,71 @@ def test_filter_with_search_and_statistics(run: Any) -> None:
     assert result.field_stats[0].count == 5
 
 
+async def _stats(field: str, *aggregations: str, **kwargs: Any) -> Any:
+    from ayon_server.graphql.resolvers.field_stats import (
+        MetricTargetInput,
+        StatsAggregation,
+    )
+
+    target = MetricTargetInput(
+        field=field, aggregations=[StatsAggregation(a) for a in aggregations]
+    )
+    result = await _get(calculate_specific_statistics=[target], **kwargs)
+    assert len(result.field_stats) == 1
+    return result.field_stats[0]
+
+
+@pytest.mark.parametrize(
+    "field, checked, not_checked",
+    [
+        ("active", 5, 1),
+        ("has_password", 2, 4),
+        # not set is not checked
+        ("attrib.remote", 1, 5),
+    ],
+)
+def test_boolean_statistics(
+    run: Any, field: str, checked: int, not_checked: int
+) -> None:
+    stats = run(_stats(field, "checked", "not_checked"))
+    assert (stats.checked_count, stats.not_checked_count) == (checked, not_checked)
+    assert stats.checked_percentage == round(checked * 100 / 6, 2)
+    assert stats.not_checked_percentage == round(not_checked * 100 / 6, 2)
+
+
+@pytest.mark.parametrize(
+    "field, filled, expected",
+    [
+        ("access_level", 6, {"admin": 1, "manager": 1, "service": 1, "user": 3}),
+        ("invitation", 6, {"accepted": 1, "pending": 1, "expired": 1, "none": 3}),
+        ("default_access_groups", 2, {"artist": 1, "artist,lead": 1}),
+        ("attrib.site", 3, {"Rome": 1, "Oslo": 1, "O'Hare": 1}),
+    ],
+)
+def test_distribution_statistics(
+    run: Any, field: str, filled: int, expected: dict[str, int]
+) -> None:
+    stats = run(_stats(field, "filled", "not_filled", "distribution"))
+    assert (stats.value_filled_count, stats.value_not_filled_count) == (
+        filled,
+        6 - filled,
+    )
+    distribution = {
+        ",".join(value) if isinstance(value, list) else value: item["count"]
+        for item in stats.distribution
+        if (value := item["value"])
+    }
+    assert distribution == expected
+
+
+def test_number_statistics(run: Any) -> None:
+    stats = run(_stats("attrib.level", "min", "max", "avg", "sum"))
+    assert (stats.min, stats.max, stats.avg, stats.sum) == (9, 100, 39.67, 119)
+
+    active = _filter(("active", "eq", True))
+    assert run(_stats("attrib.level", "sum", filter=active)).sum == 19
+
+
 SORTINGS = {
     "name": ALL,
     "accessLevel": ["ada", "bob", "cyd", "dan", "eve", "svc"],

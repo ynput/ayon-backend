@@ -63,6 +63,14 @@ SORT_OPTIONS: dict[str, str] = {
     ),
 }
 
+# Added to the columns of the users table for the statistics
+STATS_COLUMNS = {
+    "access_level": ACCESS_LEVEL,
+    "default_access_groups": DEFAULT_ACCESS_GROUPS,
+    "has_password": HAS_PASSWORD,
+    "invitation": INVITATION,
+}
+
 FILTER_COLUMNS = [
     "name",
     "active",

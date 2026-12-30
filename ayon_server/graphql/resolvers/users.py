@@ -21,7 +21,6 @@ from ayon_server.graphql.resolvers.common import (
 )
 from ayon_server.graphql.resolvers.field_stats import (
     MetricTargetInput,
-    StatsAggregation,
     generate_field_stats,
     generate_specific_stats_columns,
 )
@@ -35,6 +34,7 @@ from ayon_server.graphql.resolvers.pagination import (
 from ayon_server.graphql.resolvers.user_fields import (
     FILTER_DESCRIPTION,
     SORT_OPTIONS,
+    STATS_COLUMNS,
     build_user_filter,
     get_user_sort_expression,
 )
@@ -49,19 +49,10 @@ from ayon_server.utils import SQLTool
 # Everyone who can list users can see these (see UserNode)
 PUBLIC_SORT_KEYS = {"name", "fullName"}
 
-# Fields are put into the SQL as they are, so only these are accepted
-STATS_FIELDS = {"name", "attrib.fullName", "attrib.email"}
-MANAGER_ONLY_STATS_FIELDS = {"attrib.email"}
-
-# The fields are text, numeric and boolean aggregations would fail on them
-STATS_AGGREGATIONS = {
-    StatsAggregation.COUNT,
-    StatsAggregation.FILLED,
-    StatsAggregation.NOT_FILLED,
-    StatsAggregation.PERCENTAGE_FILLED,
-    StatsAggregation.PERCENTAGE_NOT_FILLED,
-    StatsAggregation.DISTRIBUTION,
-}
+# Besides these, managers can use all attributes. Not the other columns:
+# `users.data` stores secrets
+STATS_FIELDS = {"name", "active", *STATS_COLUMNS}
+PUBLIC_STATS_FIELDS = {"name", "attrib.fullName"}
 
 
 async def get_users(
@@ -114,7 +105,9 @@ async def get_users(
             """
             Statistics of the filtered users (e.g. COUNT of name) returned
             in fieldStats instead of the edges. Pagination is ignored.
-            Fields: name, attrib.fullName, attrib.email (managers only).
+            Fields: name, attrib.fullName and for managers also active,
+            access_level, default_access_groups, has_password, invitation
+            and the other attributes (attrib.<name>).
             """
         ),
     ] = None,
@@ -230,9 +223,13 @@ async def get_users(
         if stats_select_clause := generate_specific_stats_columns(
             calculate_specific_statistics
         ):
+            columns = ", ".join(
+                f"{expression} AS {column}"
+                for column, expression in STATS_COLUMNS.items()
+            )
             query = f"""
                 WITH raw_data AS (
-                    SELECT * FROM public.users
+                    SELECT *, {columns} FROM public.users
                     {SQLTool.conditions(sql_conditions)}
                 )
                 SELECT {stats_select_clause}
@@ -293,14 +290,9 @@ async def get_user(root, info: Info, name: str) -> UserNode:
 
 def _validate_stats_targets(targets: list[MetricTargetInput], is_manager: bool) -> None:
     for target in targets:
-        if target.field not in STATS_FIELDS:
+        if target.field not in STATS_FIELDS and not target.field.startswith("attrib."):
             raise BadRequestException(f"Invalid statistics field: {target.field}")
-        if target.field in MANAGER_ONLY_STATS_FIELDS and not is_manager:
+        if target.field not in PUBLIC_STATS_FIELDS and not is_manager:
             raise ForbiddenException(
                 f"Only managers can calculate statistics of {target.field}"
             )
-        for aggregation in target.aggregations:
-            if aggregation not in STATS_AGGREGATIONS:
-                raise BadRequestException(
-                    f"Invalid aggregation for {target.field}: {aggregation.value}"
-                )
