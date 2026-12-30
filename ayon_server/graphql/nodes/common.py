@@ -8,6 +8,7 @@ from ayon_server.entities import UserEntity
 from ayon_server.entities.core.attrib import ResolvedAttrib, resolve_attrib
 from ayon_server.exceptions import AyonException
 from ayon_server.graphql.connections import ActivitiesConnection
+from ayon_server.graphql.plain_resolvers import register_plain_resolver
 from ayon_server.graphql.resolvers.common import ARGVisibility, EntityVisibility
 from ayon_server.graphql.types import BaseConnection, BaseEdge, Info
 from ayon_server.graphql.utils import attrib_to_json, process_attrib_data
@@ -210,24 +211,42 @@ class AttribFields:
             )
         return self._processed_attrib
 
+    # Both fields are resolved by the plain resolvers below
+    # (see plain_resolvers), these methods keep them declared in the schema.
+
     @strawberry.field(description=ATTRIB_DESCRIPTION)
     def attrib(
         self,
         names: AttribNamesArgument = None,
         legacy_selection: LegacyAttribSelectionArgument = None,
     ) -> JSON:
-        return JSON(
-            attrib_to_json(
-                self.entity_type,
-                self.processed_attrib(),
-                names=names,
-                legacy_selection=legacy_selection,
-            )
-        )
+        return JSON(_resolve_attrib(self, None, names, legacy_selection))
 
     @strawberry.field
     def all_attrib(self) -> str:
-        return json_dumps(self.processed_attrib())
+        return _resolve_all_attrib(self, None)
+
+
+def _resolve_attrib(
+    source: AttribFields,
+    info: Any,
+    names: list[str] | None = None,
+    legacySelection: str | None = None,  # noqa: N803 - GraphQL argument name
+) -> dict[str, Any]:
+    return attrib_to_json(
+        source.entity_type,
+        source.processed_attrib(),
+        names=names,
+        legacy_selection=legacySelection,
+    )
+
+
+def _resolve_all_attrib(source: AttribFields, info: Any) -> str:
+    return json_dumps(source.processed_attrib())
+
+
+register_plain_resolver(AttribFields, "attrib", _resolve_attrib)
+register_plain_resolver(AttribFields, "allAttrib", _resolve_all_attrib)
 
 
 @strawberry.type
