@@ -32,7 +32,9 @@ async def create_entity_list_item(
     payload: EntityListItemPostModel,
 ) -> None:
     async with Postgres.transaction():
-        entity_list = await EntityList.load(project_name, entity_list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, entity_list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_update()
 
         await entity_list.add(
@@ -58,7 +60,9 @@ async def update_entity_list_item(
     payload: EntityListItemPatchModel,
 ) -> None:
     async with Postgres.transaction():
-        entity_list = await EntityList.load(project_name, entity_list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, entity_list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_update()
         item = entity_list.item_by_id(entity_list_item_id)
 
@@ -81,7 +85,9 @@ async def delete_entity_list_item(
     sender_type: SenderType,
 ) -> None:
     async with Postgres.transaction():
-        entity_list = await EntityList.load(project_name, entity_list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, entity_list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_update()
         await entity_list.remove(entity_list_item_id)
         await entity_list.save(sender=sender, sender_type=sender_type)
@@ -184,7 +190,9 @@ async def update_entity_list_items(
     payload: EntityListMultiPatchModel,
 ) -> None:
     async with Postgres.transaction():
-        entity_list = await EntityList.load(project_name, list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_update()
 
         if payload.mode == "delete":

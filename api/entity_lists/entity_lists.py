@@ -91,7 +91,9 @@ async def update_entity_list(
 
     async with Postgres.transaction():
         await Postgres.set_project_schema(project_name)
-        entity_list = await EntityList.load(project_name, entity_list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, entity_list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_admin()
 
         payload_dict = payload.model_dump(exclude_unset=True)
@@ -224,7 +226,9 @@ async def delete_entity_list(
 
     async with Postgres.transaction():
         await Postgres.set_project_schema(project_name)
-        entity_list = await EntityList.load(project_name, entity_list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, entity_list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_admin()
         await entity_list.delete()
 
@@ -241,7 +245,9 @@ async def materialize_entity_list(
 
     async with Postgres.transaction():
         await Postgres.set_project_schema(project_name)
-        entity_list = await EntityList.load(project_name, entity_list_id, user=user)
+        entity_list = await EntityList.load(
+            project_name, entity_list_id, user=user, for_update=True
+        )
         await entity_list.ensure_can_admin()
         await entity_list.materialize()
         return await entity_list.save()

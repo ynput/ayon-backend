@@ -3,6 +3,7 @@ from typing import Any
 from ayon_server.entities import ProjectEntity, UserEntity
 from ayon_server.events import EventStream
 from ayon_server.exceptions import (
+    AyonException,
     ForbiddenException,
     NotFoundException,
     NotImplementedException,
@@ -173,13 +174,23 @@ class EntityList:
         id: str,
         user: UserEntity | None = None,
         with_items: bool = True,
+        for_update: bool = False,
         conn: Any = None,  # deprecated
     ) -> "EntityList":
-        """Load the entity list from the database."""
+        """Load the entity list from the database.
+
+        Use `for_update` to change and save the list: `save` writes the whole
+        list, so it would undo what another request saved since the load.
+        It locks the list until the transaction ends, so load and save
+        have to be in the same one.
+        """
+
+        if for_update and not await Postgres.is_in_transaction():
+            raise AyonException("Loading a list for update requires a transaction")
 
         async with Postgres.transaction():
             await Postgres.set_project_schema(project_name)
-            query = """
+            query = f"""
                 SELECT
                     id,
                     entity_list_type,
@@ -199,6 +210,7 @@ class EntityList:
                     updated_by
                 FROM entity_lists
                 WHERE id = $1
+                {"FOR UPDATE" if for_update else ""}
             """
             res = await Postgres.fetchrow(query, id)
             if not res:
