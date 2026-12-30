@@ -2,14 +2,17 @@ import os
 from functools import cache
 
 import fastapi
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.staticfiles import StaticFiles
 from starlette.types import Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
+from ayon_server.api.compression import compress_file
+from ayon_server.api.static_cache import get_cache_control
 from ayon_server.config import ayonconfig
-
-NO_CACHE = {"remoteEntry.js"}
 
 
 @cache
@@ -42,22 +45,26 @@ class FrontendFiles(StaticFiles):
             return
         await super().__call__(scope, receive, send)
 
+    async def get_file_response(
+        self, path: str, scope: Scope
+    ) -> fastapi.responses.Response:
+        response = await super().get_response(path, scope)
+        if cache_control := get_cache_control(path):
+            response.headers["Cache-Control"] = cache_control
+        if isinstance(response, FileResponse):
+            headers = Headers(scope=scope)
+            return await run_in_threadpool(compress_file, response, headers)
+        return response
+
     async def get_response(self, path: str, scope: Scope) -> fastapi.responses.Response:
         # For the root path, return the index.html file
         # from the server cache (it shouldn't change during runtime)
         if path in [".", "", "/", "index.html"]:
             return get_index()
 
-        if path in NO_CACHE:
-            # for some files, we want to disable caching by explicitly
-            # setting the Cache-Control header to no-cache
-            response = await super().get_response(path, scope)
-            response.headers["Cache-Control"] = "no-cache"
-            return response
-
         try:
             # For other paths, return the file from the static files directory
-            return await super().get_response(path, scope)
+            return await self.get_file_response(path, scope)
         except HTTPException as exc:
             if exc.status_code != 404:
                 # Propagate non-404 errors
