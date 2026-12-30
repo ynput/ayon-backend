@@ -56,7 +56,15 @@ STATS_FIELDS = {"name", "active", *DERIVED_COLUMNS}
 PUBLIC_STATS_FIELDS = {"name", "attrib.fullName"}
 
 # Numeric and boolean aggregations would fail on these
-TEXT_STATS_FIELDS = {"name", "attrib.fullName", "attrib.email"}
+TEXT_STATS_FIELDS = {
+    "name",
+    "attrib.fullName",
+    "attrib.email",
+    "user_pool",
+    "access_level",
+    "default_access_groups",
+    "invitation",
+}
 STATS_AGGREGATIONS = {
     StatsAggregation.COUNT,
     StatsAggregation.FILLED,
@@ -118,8 +126,8 @@ async def get_users(
             Statistics of the filtered users (e.g. COUNT of name) returned
             in fieldStats instead of the edges. Pagination is ignored.
             Fields: name, attrib.fullName and for managers also active,
-            user_pool, access_level, access_groups, default_access_groups,
-            has_password, invitation and the other attributes (attrib.<name>).
+            user_pool, access_level, default_access_groups, has_password,
+            invitation and the other attributes (attrib.<name>).
             """
         ),
     ] = None,

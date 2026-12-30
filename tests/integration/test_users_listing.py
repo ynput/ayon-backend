@@ -49,7 +49,8 @@ USERS: dict[str, tuple[bool, dict[str, Any], dict[str, Any]]] = {
         {"email": "dan@example.com"},
         {
             "defaultAccessGroups": ["artist"],
-            "accessGroups": {"projA": [], "projB": ["artist"]},
+            # the same group in several projects
+            "accessGroups": {"projA": ["artist"], "projB": ["artist"]},
             "inviteRequest": {"time": time.time() - 8 * DAY, "token": "x"},
             "password": "",
         },
@@ -335,7 +336,6 @@ def test_boolean_statistics(
         ("access_level", 6, {"admin": 1, "manager": 1, "service": 1, "user": 3}),
         ("invitation", 6, {"accepted": 1, "pending": 1, "expired": 1, "none": 3}),
         ("default_access_groups", 2, {"artist": 1, "artist,lead": 1}),
-        ("access_groups", 2, {"artist": 1, "artist,lead": 1}),
         ("user_pool", 3, {"p1": 1, "p2": 1, "gone": 1}),
         ("attrib.site", 3, {"Rome": 1, "Oslo": 1, "O'Hare": 1}),
     ],

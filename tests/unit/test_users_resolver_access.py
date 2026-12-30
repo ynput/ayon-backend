@@ -146,14 +146,25 @@ async def test_only_managers_get_statistics(field: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "field", ["data", "data.password", "attrib", "nope", "attrib.a.b", "attrib.a' --"]
+    "field",
+    [
+        "data",
+        "access_groups",
+        "data.password",
+        "attrib",
+        "nope",
+        "attrib.a.b",
+        "attrib.a' --",
+    ],
 )
 async def test_refused_statistics_field(field: str) -> None:
     with pytest.raises(BadRequestException):
         await get_users(None, make_directory_info(isAdmin=True), **stats_of(field))
 
 
-@pytest.mark.parametrize("field", ["name", "attrib.fullName", "attrib.email"])
+@pytest.mark.parametrize(
+    "field", ["name", "attrib.email", "access_level", "default_access_groups"]
+)
 @pytest.mark.parametrize("aggregation", ["sum", "checked"])
 async def test_refused_aggregation(field: str, aggregation: str) -> None:
     kwargs = stats_of(field, aggregation)
