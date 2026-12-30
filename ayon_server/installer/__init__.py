@@ -104,7 +104,8 @@ class BackgroundInstaller(BackgroundWorker):
         known = library is not None and version_dir in library.known_dirs
         if replaced is False and not known:
             # A new version: every server loads it live (see lifespan.py).
-            # A known one was deleted (or failed) earlier and is still in memory.
+            # A known one failed, or was deleted but could not be stopped,
+            # and is still in memory.
             await EventStream.dispatch(
                 "addon.hot_load",
                 description=f"Loading addon {zip_info.name} {zip_info.version}",

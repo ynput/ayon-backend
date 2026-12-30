@@ -27,6 +27,7 @@ class ReplicaHeartbeat(BackgroundWorker):
     def get_info(self) -> ReplicaInfo:
         addons: dict[str, list[str]] = {}
         broken: dict[str, dict[str, str]] = {}
+        still_running: dict[str, list[str]] = {}
         # Accessing definition.versions before startup finishes would
         # trigger addon initialization from here, so only list them once ready
         if ready := is_ready():
@@ -35,6 +36,8 @@ class ReplicaHeartbeat(BackgroundWorker):
             library = AddonLibrary.getinstance()
             for (name, version), reason in library.broken_addons.items():
                 broken.setdefault(name, {})[version] = reason.get("error", "")
+            for name, version in sorted(library.still_running):
+                still_running.setdefault(name, []).append(version)
         return ReplicaInfo(
             id=self.replica_id,
             hostname=socket.gethostname(),
@@ -43,6 +46,7 @@ class ReplicaHeartbeat(BackgroundWorker):
             ready=ready,
             addons=addons,
             broken=broken,
+            still_running=still_running,
         )
 
     async def beat(self) -> None:

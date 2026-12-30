@@ -1,11 +1,18 @@
 import asyncio
 import contextlib
+import gc
+import linecache
 import os
+import sys
 import traceback
+import typing
+import weakref
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from ayon_server import deprecations
 from ayon_server.addons import AddonLibrary, BaseServerAddon
+from ayon_server.addons.running import AddonCode, wait_until_stopped
 from ayon_server.api.frontend import init_frontend
 from ayon_server.api.messaging import messaging
 from ayon_server.api.readiness import set_ready
@@ -19,11 +26,13 @@ from ayon_server.background.workers import background_workers
 from ayon_server.config import ayonconfig
 from ayon_server.events import EventStream
 from ayon_server.helpers.cloud import CloudUtils
+from ayon_server.helpers.modules import _find_addon_namespace, forget_addon_namespace
 from ayon_server.helpers.replicas import ServerReplicas
 from ayon_server.helpers.server_url import sync_server_url
 from ayon_server.initialize import ayon_init
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_exception, log_traceback, logger
+from ayon_server.settings.common import _field_adapter
 from ayon_server.utils import maybe_run_async, slugify
 from maintenance.scheduler import MaintenanceScheduler
 
@@ -61,6 +70,13 @@ def init_addon_version_endpoints(target_app: "FastAPI", addon: BaseServerAddon) 
             name=f"{addon_name}_{version}_ws",
         )
 
+    # Addon routers are included while the server runs (from _startup, inside
+    # the lifespan, or by a hot load), so FastAPI's merge of their lifespan and
+    # startup/shutdown handlers into the app's never runs. It would only keep
+    # every router ever included alive after a hot unload, so it is undone.
+    lifespan_context = target_app.router.lifespan_context
+    on_startup = list(target_app.router.on_startup)
+    on_shutdown = list(target_app.router.on_shutdown)
     for router in addon.routers:
         target_app.include_router(
             router,
@@ -71,6 +87,9 @@ def init_addon_version_endpoints(target_app: "FastAPI", addon: BaseServerAddon) 
                 f"{addon_name}_{version}_{x.name}", separator="_"
             ),
         )
+    target_app.router.lifespan_context = lifespan_context
+    target_app.router.on_startup[:] = on_startup
+    target_app.router.on_shutdown[:] = on_shutdown
 
     for endpoint in addon.endpoints:
         path = endpoint["path"].lstrip("/")
@@ -138,6 +157,7 @@ async def load_addon_version(
     a restart counts as a failure (cannot be loaded live).
     """
     n_routes = len(target_app.router.routes)
+    addon: BaseServerAddon | None = None
     try:
         if (addon := AddonLibrary.load_version(addon_name, version_name)) is None:
             return
@@ -154,6 +174,8 @@ async def load_addon_version(
             log_traceback(f"Unable to load addon {addon_name} {version_name}")
             reason["traceback"] = traceback.format_exc()
         AddonLibrary.unload_addon(addon_name, version_name, reason=reason)
+        if addon is not None:
+            await stop_failed_addon_version(target_app, addon)
         raise
     finally:
         await AddonLibrary.clear_addon_list_cache()  # lists broken versions too
@@ -205,6 +227,240 @@ async def confirm_hot_load(event: "EventModel") -> None:
         )
 
 
+def _route_path(route: Any) -> str:
+    """The path of a route, or the prefix of a router added by include_router"""
+    if (context := getattr(route, "include_context", None)) is not None:
+        return f"{context.prefix}/"  # FastAPI keeps included routers whole
+    return getattr(route, "path", "") or ""
+
+
+def remove_addon_version_endpoints(
+    target_app: "FastAPI", addon_name: str, version: str
+) -> None:
+    """Remove the routes init_addon_version_endpoints added for the version"""
+    prefix = f"/api/addons/{addon_name}/{version}/"
+    target_app.router.routes[:] = [
+        route
+        for route in target_app.router.routes
+        if not _route_path(route).startswith(prefix)
+    ]
+    target_app.openapi_schema = None  # rebuilt without them on the next request
+
+
+def _clear_fastapi_caches() -> None:
+    """Drop FastAPI's (and the settings') caches of endpoint functions and models.
+
+    They (and typing's) are bounded, but would keep an unloaded addon
+    version's code alive until evicted. Missing ones (other FastAPI
+    versions) are skipped.
+    """
+    from fastapi._compat import v2
+    from fastapi.dependencies import models
+
+    for cached in (
+        getattr(models, "_is_gen_callable_cached", None),
+        getattr(models, "_is_async_gen_callable_cached", None),
+        getattr(models, "_is_coroutine_callable_cached", None),
+        getattr(v2, "get_cached_model_fields", None),
+    ):
+        if cache_clear := getattr(cached, "cache_clear", None):
+            cache_clear()
+    # validators of settings fields, keyed by the settings model classes
+    _field_adapter.cache_clear()
+    # typing caches the Annotated[Model, ...] aliases FastAPI builds for params
+    for cache_clear in getattr(typing, "_cleanups", []):
+        cache_clear()
+
+
+def unsubscribe_addon_hooks(code: AddonCode) -> None:
+    """Remove the event handlers that run the addon version's code.
+
+    A handler belongs to the version when it is defined in its modules or
+    wraps the addon or its code (bound method, partial, closure, decorator).
+    """
+    tokens = []
+    for hooks in (EventStream.global_hooks, EventStream.local_hooks):
+        for mapping in hooks.values():
+            for token, handler in mapping.items():
+                if code.owns(handler):
+                    tokens.append(token)
+    for token in tokens:
+        EventStream.unsubscribe(token)
+
+
+TEARDOWN_TIMEOUT = 30  # seconds for the addon's teardown
+DRAIN_TIMEOUT = 10  # seconds for its code to stop running after teardown
+FREED_CHECK_DELAY = 1.0  # seconds before checking the version left memory
+_freed_checks: set[asyncio.Task[None]] = set()
+
+
+def _check_freed(addon: BaseServerAddon) -> None:
+    """Warn if the unloaded version stays in memory (something still holds it)"""
+    ref = weakref.ref(addon)
+    what = f"{addon.name} {addon.version}"
+
+    async def check() -> None:
+        await asyncio.sleep(FREED_CHECK_DELAY)  # callers drop their references
+        gc.collect()
+        if (obj := ref()) is None:
+            return
+        holders = sorted({type(r).__name__ for r in gc.get_referrers(obj)} - {"frame"})
+        del obj
+        logger.warning(
+            f"Addon {what} was unloaded but stays in memory, "
+            f"held by: {', '.join(holders) or 'unknown'}"
+        )
+
+    task = asyncio.create_task(check())
+    _freed_checks.add(task)
+    task.add_done_callback(_freed_checks.discard)
+
+
+async def stop_addon_version(target_app: "FastAPI", addon: BaseServerAddon) -> bool:
+    """Stop everything the version runs, return False if any of it may still run.
+
+    1. Nothing new reaches it: its routes and event handlers are removed.
+    2. Its teardown stops its own work (background tasks, connections).
+    3. Everything that still runs its code (requests in progress, tasks,
+       threads, callbacks) gets DRAIN_TIMEOUT seconds to finish.
+    4. Only then are its modules and FastAPI's caches of it dropped, and it
+       may be installed again without a restart.
+
+    A version without teardown, whose teardown failed, or whose code still
+    runs stays in AddonLibrary.still_running (reported by the replica) until
+    a restart. Its modules are kept, since its code may still run.
+    """
+    what = f"{addon.name} {addon.version}"
+    namespace = _find_addon_namespace(type(addon).__module__)
+    code = AddonCode(addon, namespace)
+    remove_addon_version_endpoints(target_app, addon.name, addon.version)
+    unsubscribe_addon_hooks(code)
+
+    stopped = addon.supports_teardown
+    if not stopped:
+        logger.warning(f"Addon {what} has no teardown, it runs until a restart")
+    else:
+        try:
+            await asyncio.wait_for(addon.teardown(), TEARDOWN_TIMEOUT)
+        except Exception:
+            log_traceback(f"Unable to tear down addon {what}")
+            stopped = False
+    if running := await wait_until_stopped(code, DRAIN_TIMEOUT if stopped else 0):
+        logger.warning(f"Addon {what} still runs: {'; '.join(running[:10])}")
+        stopped = False
+    if not stopped:
+        AddonLibrary.getinstance().still_running.add((addon.name, addon.version))
+        return False
+
+    if namespace is not None:
+        forget_addon_namespace(namespace)
+    _clear_fastapi_caches()
+    # source lines of its files, kept for tracebacks, and import finders of
+    # its directories
+    for cache in (linecache.cache, sys.path_importer_cache):
+        for path in [p for p in cache if str(p).startswith(code.addon_dir)]:
+            cache.pop(path, None)
+    # deprecations reported from its files
+    for key in [k for k in deprecations._records if k[0].startswith(code.addon_dir)]:
+        deprecations._records.pop(key, None)
+    # nothing of it is left in memory, so the same version may be installed
+    # and loaded again without a restart (installer.activate_addon)
+    AddonLibrary.getinstance().known_dirs.discard(addon.addon_dir)
+    _check_freed(addon)
+    logger.info(f"Addon {what} unloaded")
+    return True
+
+
+async def stop_failed_addon_version(
+    target_app: "FastAPI", addon: BaseServerAddon
+) -> None:
+    """Stop what a version whose setup failed may have started.
+
+    The version is already unloaded as broken. Its teardown runs if it has
+    one; anything of it that still runs is reported (still_running).
+    """
+    what = f"{addon.name} {addon.version}"
+    code = AddonCode(addon, _find_addon_namespace(type(addon).__module__))
+    remove_addon_version_endpoints(target_app, addon.name, addon.version)
+    unsubscribe_addon_hooks(code)
+    timeout = 0.0
+    if addon.supports_teardown:
+        try:
+            await asyncio.wait_for(addon.teardown(), TEARDOWN_TIMEOUT)
+            timeout = DRAIN_TIMEOUT
+        except Exception:
+            log_traceback(f"Unable to tear down addon {what}")
+    if running := await wait_until_stopped(code, timeout):
+        logger.warning(f"Addon {what} failed but still runs: {'; '.join(running)}")
+        AddonLibrary.getinstance().still_running.add((addon.name, addon.version))
+
+
+async def unload_removed_addon_versions(
+    target_app: "FastAPI",
+) -> list[BaseServerAddon]:
+    """Unload the addon versions whose directory was deleted.
+
+    Runs on every addon.hot_unload event and right after a delete on the
+    replica that deleted it. The event contents are ignored, so a forged
+    event only causes a check of the addons directory. Asks for a restart
+    when a version cannot be stopped (no teardown, or it failed).
+    Returns the versions removed from the library.
+    """
+    removed: list[BaseServerAddon] = []
+    still_running: list[str] = []
+    async with _load_lock:
+        handled = 0
+        try:
+            removed = AddonLibrary.unload_removed_versions()
+            for addon in removed:
+                if not await stop_addon_version(target_app, addon):
+                    still_running.append(f"{addon.name} {addon.version}")
+                handled += 1
+        except Exception:
+            log_traceback("Unable to unload deleted addons live")
+            # out of the library but not stopped: they run until a restart
+            library = AddonLibrary.getinstance()
+            for addon in removed[handled:]:
+                library.still_running.add((addon.name, addon.version))
+                still_running.append(f"{addon.name} {addon.version}")
+            still_running = still_running or ["deleted addons"]
+        finally:
+            await AddonLibrary.clear_addon_list_cache()
+        if still_running:
+            await require_server_restart(
+                None,
+                f"Restart the server to stop {', '.join(still_running)}.",
+            )
+    return removed
+
+
+async def confirm_hot_unload(event: "EventModel") -> None:
+    """Finish the hot unload event once no ready replica has the addon.
+
+    Each replica checks after its own unload, so the last one finishes it.
+    It fails when a replica could not stop the version: it runs there until
+    a restart, which the replica asked for.
+    """
+    name, version = event.summary.get("name"), event.summary.get("version")
+    if not name:
+        return
+    await replica_heartbeat.beat()  # publish this replica's addons now
+    replicas = [r async for r in ServerReplicas.iter()]
+    what = f"{name} {version}" if version else name
+    if hosts := ServerReplicas.still_running_on(replicas, name, version):
+        await EventStream.update(
+            event.id,
+            status="failed",
+            description=f"Addon {what} runs until restart on {', '.join(hosts)}",
+        )
+    elif ServerReplicas.unloaded_everywhere(replicas, name, version):
+        await EventStream.update(
+            event.id,
+            status="finished",
+            description=f"Addon {what} unloaded",
+        )
+
+
 def init_addon_static(target_app: "FastAPI") -> None:
     """Serve static files for addon frontends."""
 
@@ -249,11 +505,13 @@ async def _startup(app: "FastAPI") -> None:
 
     restart_requested = False
     bad_addons = {}
+    failed: list[BaseServerAddon] = []
     for hook in ("pre_setup", "setup"):
         for addon_name, addon in addon_records:
             for version in addon.versions.values():
                 if reason := await run_addon_hook(version, hook):
                     bad_addons[(addon_name, version.version)] = reason
+                    failed.append(version)
                 elif (not restart_requested) and version.restart_requested:
                     logger.warning(
                         f"Restart requested during addon {addon_name} {hook}."
@@ -263,6 +521,8 @@ async def _startup(app: "FastAPI") -> None:
     for _addon_name, _addon_version in bad_addons:
         reason = bad_addons[(_addon_name, _addon_version)]
         library.unload_addon(_addon_name, _addon_version, reason=reason)
+    for failed_version in failed:  # what their setup started before failing
+        await stop_failed_addon_version(app, failed_version)
 
     if restart_requested:
         await EventStream.dispatch(
@@ -289,9 +549,15 @@ async def _startup(app: "FastAPI") -> None:
             await load_new_addon_versions(app)
             await confirm_hot_load(event)
 
+        async def hot_unload_addons(event: "EventModel") -> None:
+            await unload_removed_addon_versions(app)
+            await confirm_hot_unload(event)
+
         # Scan after subscribing: catches versions installed during the startup
         EventStream.subscribe("addon.hot_load", hot_load_addons, all_nodes=True)
+        EventStream.subscribe("addon.hot_unload", hot_unload_addons, all_nodes=True)
         await load_new_addon_versions(app)
+        await unload_removed_addon_versions(app)
 
         logger.trace(f"{len(app.routes)} routes registered")
         logger.info("Server is now ready to connect")
