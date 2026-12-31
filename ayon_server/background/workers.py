@@ -1,6 +1,7 @@
 from ayon_server.entity_search import entity_indexer
 from ayon_server.installer import background_installer
 
+from .addon_activation import addon_activation
 from .background_worker import BackgroundWorker
 from .invalidate_actions import invalidate_actions
 from .log_collector import log_collector
@@ -23,6 +24,7 @@ class BackgroundWorkers:
 
     def __init__(self):
         self.tasks: list[BackgroundWorker] = [
+            addon_activation,
             background_installer,
             entity_indexer,
             invalidate_actions,

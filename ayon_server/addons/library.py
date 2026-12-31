@@ -178,6 +178,7 @@ class AddonLibrary:
             """
             SELECT name, is_production, is_staging, is_dev, data->'addons' as addons
             FROM public.bundles
+            WHERE is_production OR is_staging OR (is_dev AND NOT is_archived)
             """
         )
         bundles_by_variant: dict[str, dict[str, Any] | None] = {

@@ -1,6 +1,7 @@
 import asyncio
 import sys
 import time
+from typing import Any
 
 from ayon_server.addons import AddonLibrary
 from ayon_server.events import EventStream
@@ -8,7 +9,10 @@ from ayon_server.exceptions import NotFoundException
 from ayon_server.helpers.cloud import AddonUpdateModel, CloudUtils
 from ayon_server.helpers.download_addon import download_addon
 from ayon_server.helpers.get_downloaded_addons import get_downloaded_addons
-from ayon_server.helpers.migrate_addon_settings import migrate_addon_settings
+from ayon_server.helpers.migrate_addon_settings import (
+    dispatch_settings_events,
+    migrate_addon_settings,
+)
 from ayon_server.helpers.replicas import ServerReplicas
 from ayon_server.lib.postgres import Postgres
 from ayon_server.logging import log_traceback, logger
@@ -78,7 +82,8 @@ async def wait_for_replicas(candidates: set[tuple[str, str]]) -> set[tuple[str, 
 async def update_production_bundle(confirmed: set[tuple[str, str]]) -> None:
     library = AddonLibrary.getinstance()
     downloaded = set(get_downloaded_addons())
-    async with Postgres.transaction():
+    settings_events: list[dict[str, Any]] = []
+    async with Postgres.transaction() as conn:
         res = await Postgres.fetchrow(
             """
             SELECT name, data->'addons' AS addons
@@ -109,12 +114,15 @@ async def update_production_bundle(confirmed: set[tuple[str, str]]) -> None:
                     f"Migrating {addon_name} settings from {current} to {addon_version}"
                 )
                 try:
-                    await migrate_addon_settings(
-                        source_addon=library.addon(addon_name, current),
-                        target_addon=addon,
-                        source_variant="production",
-                        target_variant="production",
-                    )
+                    # Savepoint: a failure must not keep partially migrated
+                    # settings or abort the update of the other addons
+                    async with conn.transaction():
+                        settings_events += await migrate_addon_settings(
+                            source_addon=library.addon(addon_name, current),
+                            target_addon=addon,
+                            source_variant="production",
+                            target_variant="production",
+                        )
                 except Exception as e:
                     log_traceback(f"Error migrating {addon_name} settings")
                     logger.error(f"Unable to migrate {addon_name} settings: {e}")
@@ -167,6 +175,7 @@ async def update_production_bundle(confirmed: set[tuple[str, str]]) -> None:
             "isProduction": True,
         },
     )
+    await dispatch_settings_events(settings_events, None)
     logger.info(f"Production bundle updated: {', '.join(changed)}")
 
 

@@ -1,5 +1,5 @@
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Query
 
@@ -14,6 +14,7 @@ from ayon_server.exceptions import (
     ForbiddenException,
     NotFoundException,
 )
+from ayon_server.helpers.migrate_addon_settings import dispatch_settings_events
 from ayon_server.installer.common import (
     list_dependency_packages,
     list_installer_versions,
@@ -23,7 +24,7 @@ from ayon_server.logging import logger
 from ayon_server.types import Field, OPModel, Platform
 from ayon_server.utils import RequestCoalescer
 
-from .actions import promote_bundle
+from .actions import copy_staging_settings
 from .check_bundle import CheckBundleResponseModel, check_bundle
 from .migration import migrate_server_addon_settings, migrate_settings
 from .models import BundleDataModel, BundleModel, BundlePatchModel, ListBundleModel
@@ -165,17 +166,22 @@ async def _create_new_bundle(
     elif bundle.is_dev:
         stat = " development"
 
-    await EventStream.dispatch(
-        "bundle.created",
-        user=user.name if user else None,
-        description=f"New{stat} bundle '{bundle.name}' created",
-        summary={
-            "name": bundle.name,
-            "isProduction": bundle.is_production,
-            "isStaging": bundle.is_staging,
-            "isDev": bundle.is_dev,
-        },
-        payload=data,
+    if bundle.is_production or bundle.is_staging:
+        await Postgres.on_commit(AddonLibrary.clear_addon_list_cache)
+
+    await Postgres.on_commit(
+        lambda: EventStream.dispatch(
+            "bundle.created",
+            user=user.name if user else None,
+            description=f"New{stat} bundle '{bundle.name}' created",
+            summary={
+                "name": bundle.name,
+                "isProduction": bundle.is_production,
+                "isStaging": bundle.is_staging,
+                "isDev": bundle.is_dev,
+            },
+            payload=data,
+        )
     )
 
 
@@ -228,8 +234,6 @@ async def create_new_bundle(
 
     async with Postgres.transaction():
         await _create_new_bundle(bundle, user=user)
-    if bundle.is_production or bundle.is_staging:
-        await AddonLibrary.clear_addon_list_cache()
 
     return EmptyResponse(status_code=201)
 
@@ -396,7 +400,7 @@ async def update_bundle(
         # But when patching a non-dev bundle, only server addons can be patched
 
         # Tuple of addon_name, previous_version, new_version
-        server_bundle_migrations = []
+        server_bundle_migrations: list[tuple[str, str, str]] = []
 
         if patch.addons is not None:
             addons = {**bundle.addons}
@@ -417,7 +421,7 @@ async def update_bundle(
                         and original_version != new_version
                     ):
                         server_bundle_migrations.append(
-                            (addon_name, addons[addon_name], addon_version)
+                            (addon_name, original_version, new_version)
                         )
 
                 # Clients (the web UI) may send the complete addon list back,
@@ -511,56 +515,59 @@ async def update_bundle(
             bundle_name,
         )
 
-    if (
-        patch.is_production is not None
-        or patch.is_staging is not None
-        or bundle.addons != original_addons
-    ):
-        await addon_library.clear_addon_list_cache()
+        # Migrate settings of the updated server addons.
+        # A failure rolls back the bundle: it would not be migrated later,
+        # because the bundle would already use the new versions.
 
-    await EventStream.dispatch(
-        "bundle.updated",
-        description=patch.get_changes_description(bundle_name),
-        summary={
-            "name": bundle_name,
-            "changedFields": patch.get_changed_fields(),
-            "isProduction": bundle.is_production,
-            "isStaging": bundle.is_staging,
-            "isArchived": bundle.is_archived,
-            "isDev": bundle.is_dev,
-            "isProject": bundle.is_project,
-        },
-        payload=data,
-    )
+        variants = []
+        if bundle.is_production:
+            variants.append("production")
+        if bundle.is_staging:
+            variants.append("staging")
+
+        settings_events: list[dict[str, Any]] = []
+        for addon_name, previous_version, new_version in server_bundle_migrations:
+            for variant in variants:
+                settings_events += await migrate_server_addon_settings(
+                    addon_name,
+                    previous_version,
+                    new_version,
+                    source_variant=variant,
+                    target_variant=variant,
+                )
+
+        # Other replicas react to the events, so they must see the committed state
+
+        if (
+            patch.is_production is not None
+            or patch.is_staging is not None
+            or bundle.addons != original_addons
+        ):
+            await Postgres.on_commit(addon_library.clear_addon_list_cache)
+
+        await Postgres.on_commit(
+            lambda: EventStream.dispatch(
+                "bundle.updated",
+                description=patch.get_changes_description(bundle_name),
+                summary={
+                    "name": bundle_name,
+                    "changedFields": patch.get_changed_fields(),
+                    "isProduction": bundle.is_production,
+                    "isStaging": bundle.is_staging,
+                    "isArchived": bundle.is_archived,
+                    "isDev": bundle.is_dev,
+                    "isProject": bundle.is_project,
+                },
+                payload=data,
+            )
+        )
+        await Postgres.on_commit(
+            lambda: dispatch_settings_events(settings_events, user.name)
+        )
 
     if build:
         # TODO
         pass
-
-    if server_bundle_migrations:
-        for addon_name, previous_version, new_version in server_bundle_migrations:
-            if not (previous_version and new_version):
-                continue
-
-            if bundle.is_production:
-                await migrate_server_addon_settings(
-                    addon_name,
-                    previous_version,
-                    new_version,
-                    user=user if user else None,
-                    source_variant="production",
-                    target_variant="production",
-                )
-
-            if bundle.is_staging:
-                await migrate_server_addon_settings(
-                    addon_name,
-                    previous_version,
-                    new_version,
-                    user=user if user else None,
-                    source_variant="staging",
-                    target_variant="staging",
-                )
 
     return EmptyResponse(status_code=204)
 
@@ -571,7 +578,32 @@ async def update_bundle(
 
 
 async def delete_bundle(bundle_name: str):
-    await Postgres.execute("DELETE FROM bundles WHERE name = $1", bundle_name)
+    async with Postgres.transaction():
+        row = await Postgres.fetchrow(
+            """
+            DELETE FROM bundles WHERE name = $1
+            RETURNING is_production, is_staging, is_dev
+            """,
+            bundle_name,
+        )
+        if row is None:
+            return
+
+        if row["is_production"] or row["is_staging"] or row["is_dev"]:
+            await Postgres.on_commit(AddonLibrary.clear_addon_list_cache)
+
+        await Postgres.on_commit(
+            lambda: EventStream.dispatch(
+                "bundle.deleted",
+                description=f"Bundle '{bundle_name}' deleted",
+                summary={
+                    "name": bundle_name,
+                    "isProduction": row["is_production"],
+                    "isStaging": row["is_staging"],
+                    "isDev": row["is_dev"],
+                },
+            )
+        )
 
 
 @router.delete("/bundles/{bundle_name}", status_code=204)
@@ -626,8 +658,19 @@ async def bundle_actions(
             raise BadRequestException("Archived bundles cannot be modified")
 
         if action.action == "promote":
-            await promote_bundle(bundle, user)
-            await AddonLibrary.clear_addon_list_cache()
+            if not user.is_admin:
+                raise ForbiddenException("Only admins can promote bundles")
+            bstat = await check_bundle(bundle)
+            if not bstat.success:
+                raise BadRequestException(bstat.message())
+            await copy_staging_settings(bundle, user)
+            await update_bundle(
+                bundle_name,
+                BundlePatchModel(is_production=True),
+                user,
+                build=None,
+                force=True,  # Already validated above
+            )
 
     return EmptyResponse(status_code=204)
 

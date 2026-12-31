@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING, Any
 
-from ayon_server.helpers.project_list import get_project_list
+from ayon_server.events import EventStream
+from ayon_server.helpers.project_list import PROJECT_SCHEMAS_LOCK, get_project_list
 from ayon_server.lib.postgres import Postgres
 
 if TYPE_CHECKING:
@@ -28,6 +29,7 @@ async def _migrate_addon_settings(
     new_studio_overrides = await source_addon.get_studio_overrides(
         variant=source_variant,
         as_version=target_addon.version,
+        strict=True,
     )
 
     events: list[dict[str, Any]] = []
@@ -115,6 +117,8 @@ async def _migrate_addon_settings(
 
     # Project settings
 
+    # A project deleted during the migration would make it fail
+    await Postgres.advisory_xact_lock(PROJECT_SCHEMAS_LOCK, shared=True)
     project_names = [project.name for project in await get_project_list()]
 
     for project_name in project_names:
@@ -127,6 +131,7 @@ async def _migrate_addon_settings(
             project_name=project_name,
             variant=source_variant,
             as_version=target_addon.version,
+            strict=True,
         )
 
         if new_project_overrides:
@@ -234,6 +239,7 @@ async def _migrate_addon_settings(
                 site_id=site_id,
                 user_name=user_name,
                 as_version=target_addon.version,
+                strict=True,
             )
 
             if new_site_overrides:
@@ -281,6 +287,7 @@ async def migrate_addon_settings(
     """Migrate settings from source to target addon.
 
     Returns a list of events that were created during migration.
+    Raises when the settings cannot be converted to the target version.
     """
 
     async with Postgres.transaction():
@@ -292,3 +299,13 @@ async def migrate_addon_settings(
             with_projects,
             with_site_settings=with_site_settings,
         )
+
+
+async def dispatch_settings_events(
+    events: list[dict[str, Any]],
+    user_name: str | None,
+) -> None:
+    """Dispatch settings.changed events returned by migrate_addon_settings."""
+    for event in events:
+        event["user"] = user_name
+        await EventStream.dispatch("settings.changed", **event)

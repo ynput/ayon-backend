@@ -21,7 +21,7 @@ class FakePostgres:
 
     @asynccontextmanager
     async def transaction(self):
-        yield
+        yield self
 
     async def fetchrow(self, query: str, *args: Any) -> dict[str, Any]:
         return {"name": "prod", "addons": self.addons}
@@ -45,8 +45,9 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(auto_update, "Postgres", db)
     migrations: list[tuple[str, str]] = []
 
-    async def migrate(source_addon, target_addon, **kwargs: Any) -> None:
+    async def migrate(source_addon, target_addon, **kwargs: Any) -> list[Any]:
         migrations.append((source_addon.version, target_addon.version))
+        return []
 
     monkeypatch.setattr(auto_update, "migrate_addon_settings", migrate)
 

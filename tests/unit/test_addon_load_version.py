@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from ayon_server.addons import BaseServerAddon, activation
 from ayon_server.addons.library import AddonLibrary
 from ayon_server.api import lifespan
 from ayon_server.background import replica_heartbeat
@@ -181,3 +182,30 @@ async def test_legacy_rejected(
     await load(app)
     assert AddonLibrary.is_broken(name, "1.1.0")
     assert len(restarts) == 1
+
+
+async def test_activation_waits_for_setup(
+    addons_dir: Path, app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    async def active_versions(self) -> dict[str, dict[str, str | None]]:
+        return {"foo": {"production": "1.1.0"}}
+
+    async def setup(self) -> None:
+        await activation.sync_addon_activation()  # e.g. the periodic one
+        calls.append("setup")
+
+    async def on_change(self, variants: list[str]) -> None:
+        calls.append(f"activated {variants}")
+
+    monkeypatch.setattr(activation, "_state", {})
+    monkeypatch.setattr(AddonLibrary, "get_active_versions", active_versions)
+    monkeypatch.setattr(BaseServerAddon, "pre_setup", setup)
+    monkeypatch.setattr(BaseServerAddon, "on_bundle_status_change", on_change)
+
+    make_addon(addons_dir, "foo", "1.1.0")
+    await load(app)
+    assert calls == ["setup"]
+    await activation.sync_addon_activation()
+    assert calls == ["setup", "activated ['production']"]
